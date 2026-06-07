@@ -7,10 +7,12 @@ Gestiona l'estat de cada expedient i delega als agents especialitzats.
 from __future__ import annotations
 
 import logging
+import os
 from typing import Annotated, TypedDict
 
 from langchain_anthropic import ChatAnthropic
-from langchain_core.messages import BaseMessage, HumanMessage
+# from langchain_google_genai import ChatGoogleGenerativeAI  # alternativa temporal sin créditos Claude
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langgraph.graph import END, StateGraph
 from langgraph.graph.message import add_messages
 
@@ -19,6 +21,8 @@ from app.db.models import ClaimStatus
 from app.agents.agent_b import agent_b_node
 
 logger = logging.getLogger(__name__)
+
+MOCK_LLM = os.getenv("MOCK_LLM", "false").lower() == "true"
 
 
 # ── State ──────────────────────────────────────────────────────────────────
@@ -45,6 +49,8 @@ def _build_llm() -> ChatAnthropic:
         max_tokens=2048,
         temperature=0,
     ).bind_tools(AGENT_TOOLS)
+# def _build_llm():  # alternativa Gemini (sin créditos Claude)
+#     return ChatGoogleGenerativeAI(model="gemini-2.0-flash", temperature=0).bind_tools(AGENT_TOOLS)
 
 
 # ── Nodes ──────────────────────────────────────────────────────────────────
@@ -52,7 +58,21 @@ def _build_llm() -> ChatAnthropic:
 def triage_node(state: ClaimState) -> dict:
     """
     Analitza la reclamació entrant i decideix el primer agent a activar.
+    En modo MOCK_LLM enruta directamente a agent_b sin llamar a la API.
     """
+    if MOCK_LLM:
+        logger.info("Triage (mock): enrutando directamente a agent_b")
+        mock_response = AIMessage(
+            content="",
+            tool_calls=[{
+                "name": "validate_documents",
+                "args": {"claim_id": state["claim_id"], "doc_types": []},
+                "id": "mock_tool_call_1",
+                "type": "tool_call",
+            }],
+        )
+        return {"messages": [mock_response]}
+
     llm = _build_llm()
     system = (
         "Ets l'Agent A — Orquestrador del sistema Smart-Claims de Seguros Pepín. "

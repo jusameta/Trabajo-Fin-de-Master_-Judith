@@ -137,7 +137,7 @@ TFM/                            # Raíz del repositorio Git
 │   │   │   ├── agent_e.py      # Resolución autónoma (pendiente)
 │   │   │   └── agent_g.py      # Fraude y cumplimiento (pendiente)
 │   │   ├── tools/
-│   │   │   └── claim_tools.py  # Mock APIs (8 tools) ✅
+│   │   │   └── claim_tools.py  # Mock APIs (9 tools) ✅
 │   │   ├── rag/
 │   │   │   ├── ingest.py       # Ingesta de pólizas a ChromaDB (pendiente)
 │   │   │   └── retriever.py    # Retriever semántico (pendiente)
@@ -148,8 +148,11 @@ TFM/                            # Raíz del repositorio Git
 │   │       ├── claims.py       # POST /api/v1/claims ✅
 │   │       ├── agents.py       # GET  /api/v1/agents/status ✅
 │   │       └── health.py       # GET  /health ✅
-│   └── db/
-│       └── init.sql            # Schema inicial + seed de demo ✅
+│   ├── db/
+│   │   └── init.sql            # Schema inicial + seed de demo ✅
+│   └── data/
+│       ├── checklist_danos_propios.json  # Checklist SP-PCS-009.1 (fuente de verdad) ✅
+│       └── mock_arnes.json               # Mock sistema core ArNes (4 pólizas demo) ✅
 │
 ├── frontend/
 │   ├── Dockerfile
@@ -371,14 +374,31 @@ Primer filtro de calidad del expediente. Recibe el mensaje de texto libre del cl
 
 **Flujo:**
 1. LLM extrae doc_ids del mensaje del cliente
-2. Validación determinista contra `checklist_danos_propios.json`
-3. Cribado de cumplimiento (check_fraud / Agent G) — si flag → `STOP_COMPLIANCE_FLAG`
-4. Si faltan docs → `request_more_info` al cliente → `REQUEST_MORE_INFO`
-5. Si todo OK → `PROCEED_TO_AGENT_C`
+2. Consulta ArNes (mock) para verificar póliza: vigencia, prima, cobertura, deducible
+3. Validación determinista contra `checklist_danos_propios.json` (docs + datos ArNes)
+4. Cribado de cumplimiento (check_fraud / Agent G) — si flag → `STOP_COMPLIANCE_FLAG`
+5. Si faltan docs o ArNes falla → `request_more_info` al cliente → `REQUEST_MORE_INFO`
+6. Si todo OK → `PROCEED_TO_AGENT_C`
 
-**Salida estructurada:** `is_valid`, `missing_docs`, `pending_conditional`, `data_validation`, `next_action`, `reasoning`
+**Salida estructurada:** `is_valid`, `missing_docs`, `pending_conditional`, `data_validation` (con valores reales de ArNes), `arnes_poliza`, `arnes_cobertura_restante_euros`, `arnes_deducible_euros`, `next_action`, `reasoning`
 
 **Pain points cubiertos:** dependencia de procesos manuales · controles no integrados · solicitudes de info sin seguimiento.
+
+> **Pendiente Entrega 3 — Integración completa con Agent C**
+>
+> El MVP actual implementa solo la **fase 1 de validación** (presencia documental):
+> Agent B comprueba que el cliente declara haber aportado los documentos necesarios,
+> basándose en su texto y los nombres de los archivos adjuntos.
+>
+> La arquitectura completa requiere una **fase 2** (validación de contenido):
+> Agent C lee el contenido real de cada adjunto con visión multimodal (VLM) y
+> determina si el documento ES lo que dice ser. Agent B recibe esos resultados
+> y ejecuta una segunda validación cruzada antes de emitir `is_valid = true`.
+>
+> Esto es crítico para detectar fraude documental (ej. adjuntar una foto
+> cualquiera como "foto de daños"). Todos los docs con `deriva_a_agente_C: true`
+> en `checklist_danos_propios.json` deben pasar por Agent C antes de que
+> Agent B pueda validar el contenido definitivamente.
 
 ### Agente C — Extracción multimodal (VLM) *(pendiente)*
 
@@ -496,13 +516,14 @@ curl http://localhost:8080/api/v1/collections
 
 | Tool | Descripción |
 |---|---|
-| `validate_documents` | Verifica documentación y contrato vigente |
+| `validate_documents` | Verifica documentación requerida (señal de enrutamiento al Agente B) |
 | `extract_multimodal` | Extrae datos de imágenes y documentos via VLM |
 | `check_policy` | Consulta cobertura y límites via RAG |
 | `approve_payment` | Simula emisión de transferencia bancaria |
 | `send_rejection` | Simula envío de email de rechazo |
-| `request_more_info` | Simula solicitud de documentación adicional |
-| `check_fraud` | Verifica OFAC y calcula score de riesgo |
+| `request_more_info` | Simula solicitud de documentación adicional al cliente |
+| `query_arnes` | Consulta el sistema core ArNes: vigencia póliza, prima, cobertura, deducible |
+| `check_fraud` | Verifica OFAC/ONU y calcula score de riesgo (Agent G) |
 | `log_decision` | Registra decisión y CoT en MariaDB |
 
 ---
@@ -528,14 +549,15 @@ docker exec -it sca-backend pytest tests/ --cov=app --cov-report=term-missing
 docker exec -it sca-backend pytest tests/test_e2e.py -v -s
 ```
 
-| Escenario | Resultado esperado |
-|---|---|
-| Daños propios + docs completos + importe bajo | Pago automático |
-| Daños propios + docs completos + importe alto | HITL activado |
-| Tipo de siniestro no cubierto | Rechazo justificado |
-| Documentación incompleta | Solicitud de información |
-| Cliente en lista OFAC | Bloqueo en filtro temprano |
-| Score de fraude alto | HITL activado |
+| Escenario | client_id demo | Resultado esperado |
+|---|---|---|
+| Docs completos + póliza vigente + importe bajo | `CLIENT-TEST` | `PROCEED_TO_AGENT_C` → pago automático |
+| Docs completos + póliza vigente + importe alto | `CLIENT-A` | `ESCALATE_HITL` |
+| Vehículo bajo financiamiento | `CLIENT-B` | Requiere `certificacion_financiera` |
+| Póliza expirada o prima sin pagar | `CLIENT-C` | `data_validation.poliza_vigente = fail` → `ESCALATE_HITL` |
+| Documentación incompleta | cualquiera | `REQUEST_MORE_INFO` |
+| Score de fraude > 0.30 | cualquiera | `STOP_COMPLIANCE_FLAG` |
+| Cliente no encontrado en ArNes | id desconocido | `data_validation` todo `unknown` → `ESCALATE_HITL` |
 
 ---
 
@@ -635,15 +657,19 @@ LOG_LEVEL=INFO
 - Creado `backend/app/agents/agent_b.py` — implementación completa del Agente B con enfoque híbrido (LLM + Python determinista)
 - LLM clasifica documentos desde texto libre del cliente y los mapea a los IDs del checklist SP-PCS-009.1
 - Validación determinista de 7 documentos obligatorios + 2 condicionales contra `checklist_danos_propios.json`
+- Creado `backend/data/checklist_danos_propios.json` — fuente de verdad del proceso SP-PCS-009.1 (docs obligatorios, condicionales y validaciones de datos)
+- **Mock ArNes:** creado `backend/data/mock_arnes.json` con 4 pólizas ficticias de demo (CLIENT-A, CLIENT-B, CLIENT-C, CLIENT-TEST); simula el sistema core asegurador legacy
+- **Tool `query_arnes`** añadido a `claim_tools.py`: consulta el mock ArNes y devuelve `pass`/`fail`/`unknown` para las 7 validaciones de datos (`poliza_vigente`, `prima_pagada`, `siniestro_reportado`, `cobertura_aplica`, `conductor_vs_titular`, `cobertura_restante`, `deducible_aplicable`)
+- `data_validation` en la salida de Agent B ahora contiene valores reales de ArNes en lugar de `"unknown"`; un `fail` en cualquier validación ArNes bloquea el avance del expediente
 - Cribado temprano de cumplimiento (OFAC/fraude) vía `check_fraud` antes de invocar al Agente C
 - Solicitud automática de documentación faltante al cliente vía `request_more_info`
-- Chain-of-Thought visible generado por LLM y persistido en `agent_decisions.reasoning`
-- Salida estructurada: `is_valid`, `missing_docs`, `pending_conditional`, `data_validation`, `next_action`, `reasoning`
+- Chain-of-Thought visible generado por LLM y persistido en `agent_decisions.reasoning`; incluye resultado de ArNes, docs faltantes y score de fraude
 - Actualizado `orchestrator.py`: `ClaimState` ampliado con `doc_validation` y `agent_b_next_action`; stub reemplazado por `agent_b_node`; añadido router condicional `route_after_agent_b`; `process_claim` acepta `claim_context`
-- Actualizado `claims.py`: `ClaimRequest` con campos `reclamante_es_propietario`, `vehiculo_bajo_financiamiento`, `attachment_metadata`; endpoint POST conectado al orquestador; `ClaimResponse` devuelve `doc_validation`
-- Actualizado `claim_tools.py`: corregidos los 7 IDs de documentos obligatorios en `validate_documents`
+- Actualizado `claims.py`: `ClaimRequest` con campos `incident_date` (fecha del siniestro, YYYY-MM-DD), `reclamante_es_propietario`, `vehiculo_bajo_financiamiento`, `attachment_metadata`; endpoint POST conectado al orquestador; `ClaimResponse` devuelve `doc_validation`
+- Actualizado `claim_tools.py`: corregidos los 7 IDs de documentos obligatorios en `validate_documents`; añadido `query_arnes` (9 tools en total)
 - Actualizado `models.py` e `init.sql`: añadido estado `compliance_flagged` al enum `ClaimStatus`
 - Actualizado `agents.py`: Agente B marcado como `implemented`
+- Añadido modo `MOCK_LLM=true` en `.env`: permite ejecutar el sistema completo sin créditos de API usando extracción por palabras clave y CoT por plantilla
 
 **Infraestructura — completado 15/05/2026**
 - Docker Compose con 5 servicios operativos (backend, frontend, chromadb, mariadb, adminer)
@@ -655,12 +681,11 @@ LOG_LEVEL=INFO
 - Frontend Streamlit skeleton operativo
 
 **Pendiente**
-- Dataset sintético de siniestros
 - Agentes C, D, E, G
-- Ingesta de pólizas en ChromaDB
-- Mock de ArNes (validaciones de datos: póliza vigente, prima pagada)
-- Dashboard Streamlit completo
+- Ingesta de pólizas en ChromaDB y dataset sintético de siniestros
+- Dashboard Streamlit completo con CoT visible
 - Tests E2E
+- Entrega 3: integración Agent B ↔ Agent C (validación de contenido de adjuntos via VLM)
 
 ### v0.1.0 — Entrega 1 *(entregada 08/05/2026)*
 - Diagnóstico AS-IS del proceso de Seguros Pepín
