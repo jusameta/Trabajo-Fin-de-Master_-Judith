@@ -131,7 +131,7 @@ TFM/                            # Raíz del repositorio Git
 │   │   ├── main.py             # Entrypoint FastAPI
 │   │   ├── agents/
 │   │   │   ├── orchestrator.py # Agente A — LangGraph ReAct ✅
-│   │   │   ├── agent_b.py      # Validación documental (pendiente)
+│   │   │   ├── agent_b.py      # Agente B — Validación documental ✅
 │   │   │   ├── agent_c.py      # Extracción multimodal VLM (pendiente)
 │   │   │   ├── agent_d.py      # Verificación cobertura RAG (pendiente)
 │   │   │   ├── agent_e.py      # Resolución autónoma (pendiente)
@@ -358,13 +358,27 @@ Cerebro central del sistema. Recibe la reclamación, analiza el contenido y deci
 - **Estado:** `ClaimState` (TypedDict con LangGraph)
 - **HITL:** se activa cuando `amount > HITL_AMOUNT_THRESHOLD`
 
-### Agente B — Validación documental *(pendiente)*
+### Agente B — Validación documental ✅
 
 **Fichero:** `backend/app/agents/agent_b.py`
 
-Verifica contrato vigente y documentación aportada. Llama al Agente G para el cribado OFAC antes de continuar el flujo. Solicita documentación adicional si es necesario.
+Primer filtro de calidad del expediente. Recibe el mensaje de texto libre del cliente (email, WhatsApp, formulario web) junto a los metadatos de los archivos adjuntos, y determina si la documentación aportada es suficiente para iniciar el trámite.
 
-**Pain points:** dependencia de procesos manuales · controles no integrados.
+**Enfoque híbrido:**
+- **LLM (Claude):** entiende el mensaje del cliente en lenguaje natural e identifica qué documentos ha aportado, mapeando expresiones coloquiales ("adjunto mi carnet") a los IDs del checklist (`licencia_conducir`)
+- **Python determinista:** cruza los doc_ids identificados contra el checklist `SP-PCS-009.1` (7 documentos obligatorios + 2 condicionales) y decide la acción siguiente
+- **CoT visible:** genera un razonamiento Chain-of-Thought que queda almacenado en `agent_decisions` para trazabilidad y demo ante el tribunal
+
+**Flujo:**
+1. LLM extrae doc_ids del mensaje del cliente
+2. Validación determinista contra `checklist_danos_propios.json`
+3. Cribado de cumplimiento (check_fraud / Agent G) — si flag → `STOP_COMPLIANCE_FLAG`
+4. Si faltan docs → `request_more_info` al cliente → `REQUEST_MORE_INFO`
+5. Si todo OK → `PROCEED_TO_AGENT_C`
+
+**Salida estructurada:** `is_valid`, `missing_docs`, `pending_conditional`, `data_validation`, `next_action`, `reasoning`
+
+**Pain points cubiertos:** dependencia de procesos manuales · controles no integrados · solicitudes de info sin seguimiento.
 
 ### Agente C — Extracción multimodal (VLM) *(pendiente)*
 
@@ -617,6 +631,20 @@ LOG_LEVEL=INFO
 
 ### v0.2.0 — Entrega 2 *(en curso)*
 
+**Agente B — Validación documental — 07/06/2026**
+- Creado `backend/app/agents/agent_b.py` — implementación completa del Agente B con enfoque híbrido (LLM + Python determinista)
+- LLM clasifica documentos desde texto libre del cliente y los mapea a los IDs del checklist SP-PCS-009.1
+- Validación determinista de 7 documentos obligatorios + 2 condicionales contra `checklist_danos_propios.json`
+- Cribado temprano de cumplimiento (OFAC/fraude) vía `check_fraud` antes de invocar al Agente C
+- Solicitud automática de documentación faltante al cliente vía `request_more_info`
+- Chain-of-Thought visible generado por LLM y persistido en `agent_decisions.reasoning`
+- Salida estructurada: `is_valid`, `missing_docs`, `pending_conditional`, `data_validation`, `next_action`, `reasoning`
+- Actualizado `orchestrator.py`: `ClaimState` ampliado con `doc_validation` y `agent_b_next_action`; stub reemplazado por `agent_b_node`; añadido router condicional `route_after_agent_b`; `process_claim` acepta `claim_context`
+- Actualizado `claims.py`: `ClaimRequest` con campos `reclamante_es_propietario`, `vehiculo_bajo_financiamiento`, `attachment_metadata`; endpoint POST conectado al orquestador; `ClaimResponse` devuelve `doc_validation`
+- Actualizado `claim_tools.py`: corregidos los 7 IDs de documentos obligatorios en `validate_documents`
+- Actualizado `models.py` e `init.sql`: añadido estado `compliance_flagged` al enum `ClaimStatus`
+- Actualizado `agents.py`: Agente B marcado como `implemented`
+
 **Infraestructura — completado 15/05/2026**
 - Docker Compose con 5 servicios operativos (backend, frontend, chromadb, mariadb, adminer)
 - Schema MariaDB: tablas `claims`, `agent_decisions`, `hitl_feedback` + seed de demo
@@ -628,8 +656,9 @@ LOG_LEVEL=INFO
 
 **Pendiente**
 - Dataset sintético de siniestros
-- Agentes B, C, D, E, G
+- Agentes C, D, E, G
 - Ingesta de pólizas en ChromaDB
+- Mock de ArNes (validaciones de datos: póliza vigente, prima pagada)
 - Dashboard Streamlit completo
 - Tests E2E
 
