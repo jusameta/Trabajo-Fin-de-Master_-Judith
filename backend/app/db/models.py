@@ -11,6 +11,7 @@ class ClaimStatus(str, enum.Enum):
     EXTRACTING = "extracting"
     CHECKING_POLICY = "checking_policy"
     CHECKING_FRAUD = "checking_fraud"
+    COMPLIANCE_FLAGGED = "compliance_flagged"
     RESOLVED = "resolved"
     REJECTED = "rejected"
     PENDING_REVIEW = "pending_review"

@@ -1,0 +1,144 @@
+{
+  "$schema_version": "1.0",
+  "tipo_reclamacion": "danos_propios",
+  "codigo_proceso": "SP-PCS-009.1",
+  "descripcion": "Checklist de validacion documental para reclamaciones de Danos Propios de vehiculo de motor. Lo consume el Agente B (validacion documental) para decidir si el expediente esta completo para iniciar el tramite.",
+  "fuente": "Seguros Pepin, S.A. - 'Documentos Necesarios para Reclamar Dano Propio' (anexo de PEPIN-PRD-LR-0001). Validaciones derivadas del Procedimiento de Reclamaciones act. 7.2 y reglas SP-PCS-09.",
+
+  "documentos_obligatorios": [
+    {
+      "id": "acta_policial",
+      "nombre": "Acta policial certificada",
+      "tipo": "documento_visual",
+      "deriva_a_agente_C": true,
+      "nota": "Debe estar certificada. Puede no aplicar en algunos siniestros sin intervencion policial; confirmar con regla de negocio."
+    },
+    {
+      "id": "aviso_accidente",
+      "nombre": "Aviso de accidente del asegurado y/o conductor",
+      "tipo": "formulario",
+      "formulario_ref": "PEPIN-FRM-LR-0003",
+      "deriva_a_agente_C": true,
+      "nota": "Documento con el que el asegurado/conductor reporta el siniestro."
+    },
+    {
+      "id": "licencia_conducir",
+      "nombre": "Copia de licencia de conducir",
+      "tipo": "documento_visual",
+      "deriva_a_agente_C": true,
+      "nota": "Verificar vigencia de la licencia."
+    },
+    {
+      "id": "matricula",
+      "nombre": "Copia de la matricula del vehiculo",
+      "tipo": "documento_visual",
+      "deriva_a_agente_C": true,
+      "nota": "Identifica el vehiculo (registro, chasis, marca) y la titularidad."
+    },
+    {
+      "id": "cedula_propietario",
+      "nombre": "Copia de la cedula del propietario del vehiculo",
+      "tipo": "documento_visual",
+      "deriva_a_agente_C": true,
+      "nota": "Cedula del PROPIETARIO, que puede no coincidir con el conductor/reclamante (ver regla conductor_vs_titular)."
+    },
+    {
+      "id": "cotizacion_reparacion",
+      "nombre": "Cotizacion de la reparacion",
+      "tipo": "documento_visual",
+      "deriva_a_agente_C": true,
+      "nota": "Cotizacion del taller. En el flujo real puede llegar en fase de tasacion; para apertura confirmar si es exigible de inicio."
+    },
+    {
+      "id": "fotos_danos",
+      "nombre": "Fotos del vehiculo donde se visualicen los danos",
+      "tipo": "documento_visual",
+      "deriva_a_agente_C": true,
+      "nota": "Evidencia grafica de los danos. Llega por auto-inspeccion (BDEO) o WhatsApp."
+    }
+  ],
+
+  "documentos_condicionales": [
+    {
+      "id": "acto_venta_notarizado",
+      "nombre": "Acto de venta notarizado y legalizado por la Procuraduria General de la Republica",
+      "tipo": "documento_visual",
+      "deriva_a_agente_C": true,
+      "condicion": {
+        "campo": "reclamante_es_propietario",
+        "operador": "==",
+        "valor": false
+      },
+      "nota": "Obligatorio SOLO si el vehiculo NO esta a nombre del reclamante."
+    },
+    {
+      "id": "certificacion_financiera",
+      "nombre": "Certificacion de la financiera (reciente, sellada, firmada, notarizada y legalizada por la PGR)",
+      "tipo": "documento_visual",
+      "deriva_a_agente_C": true,
+      "condicion": {
+        "campo": "vehiculo_bajo_financiamiento",
+        "operador": "==",
+        "valor": true
+      },
+      "nota": "Obligatorio SOLO si el vehiculo esta bajo modalidad de financiamiento."
+    }
+  ],
+
+  "validaciones_datos": [
+    {
+      "id": "poliza_vigente",
+      "descripcion": "La fecha del siniestro debe estar dentro de la vigencia de la poliza.",
+      "fuente": "Procedimiento 7.2 (B - Ocurrencia del siniestro dentro de la vigencia).",
+      "requiere_mock": "ArNes"
+    },
+    {
+      "id": "prima_pagada",
+      "descripcion": "La prima debe estar pagada / al dia.",
+      "fuente": "Procedimiento 7.2 (D - Pago de la prima).",
+      "requiere_mock": "ArNes"
+    },
+    {
+      "id": "siniestro_reportado",
+      "descripcion": "El siniestro debe haber sido reportado (dentro de plazo).",
+      "fuente": "Procedimiento 7.2 (C - Que el siniestro haya sido reportado)."
+    },
+    {
+      "id": "cobertura_aplica",
+      "descripcion": "La poliza debe tener cobertura para el dano reclamado (delega verificacion fina al Agente D).",
+      "fuente": "Procedimiento 7.2 (F - Verificar la cobertura indicada en la poliza)."
+    },
+    {
+      "id": "conductor_vs_titular",
+      "descripcion": "Si el conductor no es el dueno de la poliza, el cheque sale a nombre del propietario de la poliza.",
+      "fuente": "Regla R-SP-PCS-09-002."
+    },
+    {
+      "id": "cobertura_restante",
+      "descripcion": "Si ya hubo otra reclamacion, solo aplica la cobertura restante (no la suscrita completa).",
+      "fuente": "Regla R-SP-PCS-09-003."
+    },
+    {
+      "id": "deducible_aplicable",
+      "descripcion": "Determinar el deducible que corresponde al reclamante.",
+      "fuente": "Regla R-SP-PCS-09-004."
+    }
+  ],
+
+  "comportamiento_agente_B": {
+    "clasificacion_entrada": "Separar el contenido textual del cliente de los archivos adjuntos.",
+    "derivacion_visual": "Los documentos con deriva_a_agente_C=true se envian al Agente C (extraccion multimodal) para lectura de su contenido.",
+    "cribado_cumplimiento": "Tras la validacion documental inicial, invocar al Agente G (fraude/cumplimiento, listas OFAC/ONU) ANTES de continuar al Agente C. Si hay coincidencia, detener el flujo.",
+    "autonomia": "El Agente B puede solicitar informacion adicional directamente al cliente si faltan documentos o datos.",
+    "hitl": "El Agente B recomienda; no aprueba pagos ni cancela polizas. La decision final es humana."
+  },
+
+  "salida_esperada": {
+    "is_valid": "boolean - true si estan todos los obligatorios y los condicionales aplicables",
+    "missing_docs": "lista de ids de documentos obligatorios o condicionales faltantes",
+    "pending_conditional": "lista de condicionales cuya obligatoriedad no se puede determinar por falta de datos",
+    "data_validation": "objeto con el resultado de cada validacion de validaciones_datos (pass/fail/unknown)",
+    "next_action": "uno de: PROCEED_TO_AGENT_C | REQUEST_MORE_INFO | STOP_COMPLIANCE_FLAG | ESCALATE_HITL",
+    "reasoning": "string - Chain-of-Thought visible que justifica la decision (trazabilidad)"
+  }
+}

@@ -16,6 +16,7 @@ from langgraph.graph.message import add_messages
 
 from app.tools.claim_tools import AGENT_TOOLS
 from app.db.models import ClaimStatus
+from app.agents.agent_b import agent_b_node
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +31,10 @@ class ClaimState(TypedDict):
     policy_check: dict | None
     decision: str | None
     hitl_required: bool
+    # Agent B
+    submitted_docs: list[str]
+    doc_validation: dict | None
+    agent_b_next_action: str | None
 
 
 # ── LLM ────────────────────────────────────────────────────────────────────
@@ -98,8 +103,7 @@ def build_orchestrator() -> StateGraph:
     graph.add_node("triage", triage_node)
     graph.add_node("hitl",   hitl_node)
 
-    # Nodes per a cada agent (s'implementen als seus mòduls respectius)
-    graph.add_node("agent_b", _stub("agent_b"))
+    graph.add_node("agent_b", agent_b_node)
     graph.add_node("agent_c", _stub("agent_c"))
     graph.add_node("agent_d", _stub("agent_d"))
     graph.add_node("agent_e", _stub("agent_e"))
@@ -107,8 +111,19 @@ def build_orchestrator() -> StateGraph:
 
     graph.set_entry_point("triage")
     graph.add_conditional_edges("triage", route_after_triage)
+    graph.add_conditional_edges("agent_b", route_after_agent_b)
 
     return graph.compile()
+
+
+def route_after_agent_b(state: ClaimState) -> str:
+    """Router: decide el siguiente nodo tras la validación documental del Agente B."""
+    return {
+        "PROCEED_TO_AGENT_C":   "agent_c",
+        "REQUEST_MORE_INFO":    END,
+        "STOP_COMPLIANCE_FLAG": END,
+        "ESCALATE_HITL":        "hitl",
+    }.get(state.get("agent_b_next_action"), END)
 
 
 def _stub(name: str):
@@ -125,24 +140,33 @@ def _stub(name: str):
 orchestrator = build_orchestrator()
 
 
-async def process_claim(claim_id: str, claim_text: str) -> ClaimState:
+async def process_claim(
+    claim_id: str,
+    claim_text: str,
+    claim_context: dict | None = None,
+) -> ClaimState:
     """
-    Punt d'entrada públic: rep una reclamació i executa el graf d'agents.
+    Punto de entrada público: recibe una reclamación y ejecuta el grafo de agentes.
 
     Args:
-        claim_id: Identificador únic de l'expedient.
-        claim_text: Text de la reclamació (correu, formulari web, etc.).
+        claim_id: Identificador único del expediente.
+        claim_text: Texto de la reclamación (correo, formulario web, WhatsApp, etc.).
+        claim_context: Datos del cliente y metadatos de adjuntos (client_id, amounts,
+                       reclamante_es_propietario, vehiculo_bajo_financiamiento, etc.).
 
     Returns:
-        Estat final del graf amb la decisió i el raonament CoT.
+        Estado final del grafo con la decisión y el razonamiento CoT.
     """
     initial_state: ClaimState = {
         "claim_id": claim_id,
         "messages": [HumanMessage(content=claim_text)],
         "status": ClaimStatus.OPEN,
-        "extracted_data": {},
+        "extracted_data": claim_context or {},
         "policy_check": None,
         "decision": None,
         "hitl_required": False,
+        "submitted_docs": [],
+        "doc_validation": None,
+        "agent_b_next_action": None,
     }
     return await orchestrator.ainvoke(initial_state)

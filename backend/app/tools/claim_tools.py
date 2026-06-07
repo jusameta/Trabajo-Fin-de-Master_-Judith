@@ -30,14 +30,17 @@ def validate_documents(claim_id: str, doc_types: list[str]) -> dict:
     Returns:
         Diccionari amb is_valid, missing_docs i contract_active.
     """
-    required = {"foto_danys", "factura", "acta_policial"}
+    required = {
+        "acta_policial", "aviso_accidente", "licencia_conducir",
+        "matricula", "cedula_propietario", "cotizacion_reparacion", "fotos_danos",
+    }
     provided = set(doc_types)
     missing = required - provided
     return {
         "claim_id": claim_id,
         "is_valid": len(missing) == 0,
         "missing_docs": list(missing),
-        "contract_active": True,  # Mock: sempre actiu
+        "contract_active": True,
         "checked_at": datetime.utcnow().isoformat(),
     }
 

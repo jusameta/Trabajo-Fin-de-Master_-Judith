@@ -12,7 +12,7 @@ CREATE TABLE IF NOT EXISTS claims (
     channel         ENUM('email','web','whatsapp') NOT NULL DEFAULT 'email',
     status          ENUM(
         'open','validating','extracting','checking_policy',
-        'checking_fraud','resolved','rejected','pending_review','closed'
+        'checking_fraud','compliance_flagged','resolved','rejected','pending_review','closed'
     ) NOT NULL DEFAULT 'open',
     amount_requested DECIMAL(10,2)  NULL,
     amount_approved  DECIMAL(10,2)  NULL,
