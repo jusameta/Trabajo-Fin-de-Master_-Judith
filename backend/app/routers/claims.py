@@ -13,6 +13,7 @@ class ClaimRequest(BaseModel):
     channel: str = "email"
     text: str
     amount_requested: float | None = None
+    incident_date: str | None = None              # YYYY-MM-DD, fecha del siniestro
     reclamante_es_propietario: bool | None = None
     vehiculo_bajo_financiamiento: bool | None = None
     attachment_metadata: list[str] = []
@@ -34,6 +35,7 @@ async def create_claim(claim: ClaimRequest):
             claim_context={
                 "client_id": claim.client_id,
                 "amount_requested": claim.amount_requested,
+                "incident_date": claim.incident_date,
                 "reclamante_es_propietario": claim.reclamante_es_propietario,
                 "vehiculo_bajo_financiamiento": claim.vehiculo_bajo_financiamiento,
                 "client_email": f"{claim.client_id}@example.com",

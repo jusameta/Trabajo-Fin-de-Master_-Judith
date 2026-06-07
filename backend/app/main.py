@@ -3,7 +3,10 @@ Smart-Claims Agent — Backend entrypoint.
 """
 from contextlib import asynccontextmanager
 
+from dotenv import load_dotenv
 from fastapi import FastAPI
+
+load_dotenv()
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.db.session import init_db
@@ -12,7 +15,13 @@ from app.routers import claims, agents, health
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    await init_db()
+    try:
+        await init_db()
+    except Exception as exc:
+        import logging
+        logging.getLogger(__name__).warning(
+            "BD no disponible (¿sin Docker?): %s — el sistema arranca en modo sin persistencia.", exc
+        )
     yield
 
 

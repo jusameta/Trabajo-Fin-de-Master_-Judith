@@ -7,13 +7,27 @@ substituiran per integracions reals.
 """
 from __future__ import annotations
 
+import json
 import logging
 import random
-from datetime import datetime
+from datetime import date, datetime
+from pathlib import Path
 
 from langchain_core.tools import tool
 
 logger = logging.getLogger(__name__)
+
+# ── Mock ArNes (sistema core asegurador) ─────────────────────────────────────
+
+_ARNES_PATH = Path(__file__).parent.parent.parent / "data" / "mock_arnes.json"
+
+def _load_arnes_data() -> list[dict]:
+    try:
+        with _ARNES_PATH.open(encoding="utf-8") as f:
+            return json.load(f)["polizas"]
+    except Exception as exc:
+        logger.warning("ArNes mock: no se pudo cargar %s — %s", _ARNES_PATH, exc)
+        return []
 
 
 # ── Tools que pot cridar l'orquestrador ───────────────────────────────────
@@ -177,6 +191,95 @@ def request_more_info(claim_id: str, missing_fields: list[str], client_email: st
 
 
 @tool
+def query_arnes(claim_id: str, client_id: str, incident_date: str) -> dict:
+    """
+    Consulta el sistema ArNes (core asegurador de Seguros Pepín) para verificar la póliza.
+    En el prototipo lee del fichero mock_arnes.json; en producción sería una llamada REST.
+
+    Args:
+        claim_id: ID del expediente.
+        client_id: Identificador del cliente tal como aparece en el sistema.
+        incident_date: Fecha del siniestro en formato ISO YYYY-MM-DD.
+
+    Returns:
+        found (bool), numero_poliza, y validaciones (dict pass/fail/unknown) para:
+        poliza_vigente, prima_pagada, siniestro_reportado, cobertura_aplica,
+        conductor_vs_titular, cobertura_restante, deducible_aplicable.
+    """
+    _unknown_validaciones = {
+        "poliza_vigente": "unknown",
+        "prima_pagada": "unknown",
+        "siniestro_reportado": "unknown",
+        "cobertura_aplica": "unknown",
+        "conductor_vs_titular": "unknown",
+        "cobertura_restante": "unknown",
+        "deducible_aplicable": "unknown",
+    }
+
+    polizas = _load_arnes_data()
+    poliza = next((p for p in polizas if p["client_id"] == client_id), None)
+
+    if poliza is None:
+        logger.warning("ArNes (mock): no se encontró póliza para client_id=%s", client_id)
+        return {
+            "claim_id": claim_id,
+            "client_id": client_id,
+            "found": False,
+            "numero_poliza": None,
+            "validaciones": _unknown_validaciones,
+            "cobertura_restante_euros": None,
+            "deducible_euros": None,
+        }
+
+    # Vigencia en la fecha del siniestro
+    try:
+        incident_dt = date.fromisoformat(incident_date)
+        poliza_inicio = date.fromisoformat(poliza["poliza_inicio"])
+        poliza_fin = date.fromisoformat(poliza["poliza_fin"])
+        poliza_vigente = poliza_inicio <= incident_dt <= poliza_fin
+    except (ValueError, KeyError, TypeError):
+        poliza_vigente = None  # no se pudo calcular
+
+    prima_pagada = poliza.get("prima_pagada", False)
+    coberturas = poliza.get("coberturas", [])
+    cobertura_aplica = "danos_propios" in coberturas
+    conductor_vs_titular = poliza.get("titular_es_conductor_habitual", True)
+    cobertura_restante_euros = poliza.get("cobertura_restante", 0)
+    deducible_euros = poliza.get("deducible_danos_propios", 0)
+
+    validaciones = {
+        "poliza_vigente": (
+            "pass" if poliza_vigente is True
+            else "fail" if poliza_vigente is False
+            else "unknown"
+        ),
+        "prima_pagada":        "pass" if prima_pagada else "fail",
+        "siniestro_reportado": "pass",  # el hecho de recibir la reclamación lo acredita
+        "cobertura_aplica":    "pass" if cobertura_aplica else "fail",
+        "conductor_vs_titular": "pass" if conductor_vs_titular else "fail",
+        "cobertura_restante":  "pass" if cobertura_restante_euros > 0 else "fail",
+        "deducible_aplicable": "pass" if cobertura_aplica else "fail",
+    }
+
+    logger.info(
+        "ArNes (mock): póliza %s | client=%s | vigente=%s | prima=%s | cobertura=%s",
+        poliza.get("numero_poliza"), client_id,
+        validaciones["poliza_vigente"], validaciones["prima_pagada"],
+        validaciones["cobertura_aplica"],
+    )
+
+    return {
+        "claim_id": claim_id,
+        "client_id": client_id,
+        "found": True,
+        "numero_poliza": poliza.get("numero_poliza"),
+        "validaciones": validaciones,
+        "cobertura_restante_euros": cobertura_restante_euros,
+        "deducible_euros": deducible_euros,
+    }
+
+
+@tool
 def check_fraud(claim_id: str, client_id: str, amount: float) -> dict:
     """
     Verifica el client contra llistes OFAC/ONU i detecta patrons de frau.
@@ -234,6 +337,7 @@ AGENT_TOOLS = [
     approve_payment,
     send_rejection,
     request_more_info,
+    query_arnes,
     check_fraud,
     log_decision,
 ]

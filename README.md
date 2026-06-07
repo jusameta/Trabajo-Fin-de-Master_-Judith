@@ -137,7 +137,7 @@ TFM/                            # Raíz del repositorio Git
 │   │   │   ├── agent_e.py      # Resolución autónoma (pendiente)
 │   │   │   └── agent_g.py      # Fraude y cumplimiento (pendiente)
 │   │   ├── tools/
-│   │   │   └── claim_tools.py  # Mock APIs (8 tools) ✅
+│   │   │   └── claim_tools.py  # Mock APIs (9 tools) ✅
 │   │   ├── rag/
 │   │   │   ├── ingest.py       # Ingesta de pólizas a ChromaDB (pendiente)
 │   │   │   └── retriever.py    # Retriever semántico (pendiente)
@@ -148,8 +148,11 @@ TFM/                            # Raíz del repositorio Git
 │   │       ├── claims.py       # POST /api/v1/claims ✅
 │   │       ├── agents.py       # GET  /api/v1/agents/status ✅
 │   │       └── health.py       # GET  /health ✅
-│   └── db/
-│       └── init.sql            # Schema inicial + seed de demo ✅
+│   ├── db/
+│   │   └── init.sql            # Schema inicial + seed de demo ✅
+│   └── data/
+│       ├── checklist_danos_propios.json  # Checklist SP-PCS-009.1 (fuente de verdad) ✅
+│       └── mock_arnes.json               # Mock sistema core ArNes (4 pólizas demo) ✅
 │
 ├── frontend/
 │   ├── Dockerfile
@@ -358,35 +361,76 @@ Cerebro central del sistema. Recibe la reclamación, analiza el contenido y deci
 - **Estado:** `ClaimState` (TypedDict con LangGraph)
 - **HITL:** se activa cuando `amount > HITL_AMOUNT_THRESHOLD`
 
-### Agente B — Validación documental ✅
+### Agente BC — Validación Documental + Extracción VLM ✅
 
-**Fichero:** `backend/app/agents/agent_b.py`
+> **Rama `feature/agent-bc`** — Propuesta de fusión de Agent B y Agent C en un único nodo.
+> En `main`, Agent B y Agent C están separados. Esta rama los fusiona para eliminar
+> la costura arquitectónica B→C→B (segunda pasada de validación) y permitir una
+> validación real de contenido en una sola pasada.
 
-Primer filtro de calidad del expediente. Recibe el mensaje de texto libre del cliente (email, WhatsApp, formulario web) junto a los metadatos de los archivos adjuntos, y determina si la documentación aportada es suficiente para iniciar el trámite.
+**Fichero:** `backend/app/agents/agent_bc.py`
 
-**Enfoque híbrido:**
-- **LLM (Claude):** entiende el mensaje del cliente en lenguaje natural e identifica qué documentos ha aportado, mapeando expresiones coloquiales ("adjunto mi carnet") a los IDs del checklist (`licencia_conducir`)
-- **Python determinista:** cruza los doc_ids identificados contra el checklist `SP-PCS-009.1` (7 documentos obligatorios + 2 condicionales) y decide la acción siguiente
-- **CoT visible:** genera un razonamiento Chain-of-Thought que queda almacenado en `agent_decisions` para trazabilidad y demo ante el tribunal
+Valida la documentación del expediente en una única pasada: lee el mensaje del cliente, extrae el contenido de cada adjunto mediante visión multimodal (VLM), verifica la póliza en ArNes y emite una decisión justificada con Chain-of-Thought completo.
 
-**Flujo:**
-1. LLM extrae doc_ids del mensaje del cliente
-2. Validación determinista contra `checklist_danos_propios.json`
-3. Cribado de cumplimiento (check_fraud / Agent G) — si flag → `STOP_COMPLIANCE_FLAG`
-4. Si faltan docs → `request_more_info` al cliente → `REQUEST_MORE_INFO`
-5. Si todo OK → `PROCEED_TO_AGENT_C`
+**Diferencia clave respecto a main (Agent B separado):**
 
-**Salida estructurada:** `is_valid`, `missing_docs`, `pending_conditional`, `data_validation`, `next_action`, `reasoning`
+| | `main` (Agent B + C separados) | `feature/agent-bc` (Agent BC) |
+|---|---|---|
+| Validación documental | Solo comprueba que el cliente *menciona* tener los docs | Lee el contenido real de cada adjunto |
+| Fraude documental | No detecta (un JPG cualquiera pasa como "foto de daños") | Detecta: valida que la foto MUESTRE daños visibles |
+| Nodos en el grafo | 2 (B → C) + segunda pasada | 1 (BC directo) |
+| Nota en código | "Pendiente Entrega 3" | Implementado |
 
-**Pain points cubiertos:** dependencia de procesos manuales · controles no integrados · solicitudes de info sin seguimiento.
+**Fases de ejecución:**
 
-### Agente C — Extracción multimodal (VLM) *(pendiente)*
+```
+Fase 1 — Identificación     LLM lee el email y mapea expresiones a doc_ids del checklist
+                             Mock: coincidencia por palabras clave
+                                   │
+Fase 2 — ArNes              Consulta mock_arnes.json: póliza vigente, prima, cobertura
+                                   │
+Fase 3 — Extracción VLM     Para cada adjunto identificado, extrae datos estructurados
+                             Mock: plantillas sintéticas personalizadas con datos de ArNes
+                             Real: Claude Vision lee el fichero byte a byte
+                                   │
+Fase 4 — Validación         Presencia (¿están todos los docs?) +
+         completa           Contenido (¿la licencia está vigente? ¿el acta está certificada?
+                                       ¿las fotos muestran daños?) +
+                            ArNes (¿póliza vigente? ¿prima pagada? ¿cobertura aplica?)
+                                   │
+Fase 5 — Fraude             check_fraud → STOP_COMPLIANCE_FLAG si risk_score > 0.30
+                                   │
+Fases 6-9                   next_action · CoT reasoning · request_more_info · log_decision
+```
 
-**Fichero:** `backend/app/agents/agent_c.py`
+**Validaciones de contenido implementadas:**
 
-Extrae datos estructurados de facturas, fotografías de daños y actas usando Claude con visión. Fallback a OCR (Tesseract) para documentos de baja calidad.
+| Documento | Qué valida el agente |
+|---|---|
+| `acta_policial` | ¿Está certificada con sello policial? ¿La fecha del acta coincide con la del siniestro? |
+| `licencia_conducir` | ¿Está vigente (fecha de vencimiento > hoy)? |
+| `fotos_danos` | ¿Las imágenes muestran daños visibles e identifican el vehículo? |
+| `cotizacion_reparacion` | ¿El importe de la cotización es > 0? |
+| `aviso_accidente` | ¿Está firmado por el asegurado? |
+| `certificacion_financiera` | ¿Tiene sello, firma y legalización PGR? |
+| `acto_venta_notarizado` | ¿Está legalizado por la PGR? |
 
-**Pain points:** subjetividad en evaluación técnica · transcripción manual.
+**Next actions posibles:**
+
+| next_action | Cuándo | Siguiente nodo |
+|---|---|---|
+| `PROCEED_TO_RESOLUTION` | Docs presentes, contenido válido, ArNes OK | `agent_d` |
+| `REQUEST_MORE_INFO` | Docs faltantes o con contenido inválido | `END` (espera respuesta cliente) |
+| `STOP_COMPLIANCE_FLAG` | Fraude/OFAC detectado | `END` |
+| `ESCALATE_HITL` | ArNes falla (póliza expirada, sin cobertura...) | `hitl_node` |
+
+**Pain points cubiertos:** dependencia de procesos manuales · controles no integrados · subjetividad en evaluación técnica · fraude documental · solicitudes de info sin seguimiento.
+
+### Agente C — Extracción multimodal (VLM) *(absorbido por Agent BC en esta rama)*
+
+En la rama `main`, Agent C es un nodo independiente que extrae datos de adjuntos con visión.
+En `feature/agent-bc`, esta funcionalidad está integrada en Agent BC (Fase 3).
+Si el equipo prefiere mantener la separación, volver a `main` y completar `agent_c.py`.
 
 ### Agente D — Verificación de cobertura (RAG) *(pendiente)*
 
@@ -496,13 +540,14 @@ curl http://localhost:8080/api/v1/collections
 
 | Tool | Descripción |
 |---|---|
-| `validate_documents` | Verifica documentación y contrato vigente |
+| `validate_documents` | Verifica documentación requerida (señal de enrutamiento al Agente B) |
 | `extract_multimodal` | Extrae datos de imágenes y documentos via VLM |
 | `check_policy` | Consulta cobertura y límites via RAG |
 | `approve_payment` | Simula emisión de transferencia bancaria |
 | `send_rejection` | Simula envío de email de rechazo |
-| `request_more_info` | Simula solicitud de documentación adicional |
-| `check_fraud` | Verifica OFAC y calcula score de riesgo |
+| `request_more_info` | Simula solicitud de documentación adicional al cliente |
+| `query_arnes` | Consulta el sistema core ArNes: vigencia póliza, prima, cobertura, deducible |
+| `check_fraud` | Verifica OFAC/ONU y calcula score de riesgo (Agent G) |
 | `log_decision` | Registra decisión y CoT en MariaDB |
 
 ---
@@ -522,20 +567,263 @@ docker compose logs -f frontend   # Hot-reload automático al guardar
 
 ## 13. Testing
 
-```bash
-docker exec -it sca-backend pytest tests/ -v
-docker exec -it sca-backend pytest tests/ --cov=app --cov-report=term-missing
-docker exec -it sca-backend pytest tests/test_e2e.py -v -s
+### 13.1 Cómo se cargan los documentos
+
+En este sistema, los documentos **no se suben como ficheros reales** al servidor. El flujo es:
+
+```
+Cliente envía email con adjuntos
+        │
+        ▼
+API recibe:
+  · text            → el cuerpo del email en texto libre
+  · attachment_metadata → lista de nombres de los adjuntos
+                          ej: ["acta.pdf", "carnet.jpg", "foto_danos_1.jpg"]
+        │
+        ▼
+Agent BC fase 1: LLM lee el texto y los nombres → identifica doc_ids
+Agent BC fase 3: VLM "lee" el contenido de cada adjunto
 ```
 
-| Escenario | Resultado esperado |
+**En modo MOCK_LLM=true (sin API):**
+El VLM no llama a Claude. Devuelve datos sintéticos predefinidos para cada tipo de documento (plantillas en `agent_bc.py`). Los nombres de archivo son irrelevantes para el contenido — lo que importa es que el nombre contenga una palabra clave que permita identificar el `doc_id`.
+
+**En producción (con API real):**
+Se añadiría un endpoint `POST /api/v1/claims/upload` que acepta `multipart/form-data`. Cada fichero se codifica en base64 y se pasa a Claude Vision dentro del message content. La lista `attachment_metadata` se completaría automáticamente con los nombres de los ficheros subidos.
+
+**Palabras clave que activan cada documento (modo mock):**
+
+| Documento | Palabras clave en texto o nombre de archivo |
 |---|---|
-| Daños propios + docs completos + importe bajo | Pago automático |
-| Daños propios + docs completos + importe alto | HITL activado |
-| Tipo de siniestro no cubierto | Rechazo justificado |
-| Documentación incompleta | Solicitud de información |
-| Cliente en lista OFAC | Bloqueo en filtro temprano |
-| Score de fraude alto | HITL activado |
+| `acta_policial` | acta policial · acta.pdf · policial |
+| `aviso_accidente` | aviso de accidente · aviso.pdf · pepin-frm |
+| `licencia_conducir` | carnet de conducir · carnet.jpg · licencia · carnet |
+| `matricula` | matricula · matricula.pdf |
+| `cedula_propietario` | cedula · cedula.pdf · cédula |
+| `cotizacion_reparacion` | cotizacion · cotizacion.pdf · presupuesto · taller |
+| `fotos_danos` | fotos · foto · .jpg · .jpeg · foto1 · danos |
+| `acto_venta_notarizado` | acto de venta · notarizado |
+| `certificacion_financiera` | certificacion financiera · financiera |
+
+---
+
+### 13.2 Arrancar el servidor (sin Docker)
+
+> Requisito: estar en la rama `feature/agent-bc` y tener el venv activado.
+
+```powershell
+# 1. Verificar rama
+git branch
+# debe mostrar: * feature/agent-bc
+
+# 2. Ir al directorio del backend
+cd backend
+
+# 3. Activar el entorno virtual
+.\venv\Scripts\activate
+
+# 4. Configurar modo mock (sin gastar créditos de API)
+$env:MOCK_LLM = "true"
+$env:ANTHROPIC_API_KEY = "sk-ant-api03-PON-AQUI-TU-CLAVE"
+
+# 5. Arrancar el servidor
+uvicorn app.main:app --reload --port 8000
+```
+
+El servidor está listo cuando ves:
+```
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://127.0.0.1:8000
+```
+
+Verifica en el navegador: http://localhost:8000/health → `{"status":"ok"}`
+
+---
+
+### 13.3 Pruebas paso a paso (PowerShell)
+
+#### Test 1 — Happy path: docs completos, póliza vigente ✅
+
+`CLIENT-TEST` tiene póliza vigente hasta 2026, prima pagada, cobertura daños propios.
+
+```powershell
+Invoke-RestMethod -Method POST -Uri "http://localhost:8000/api/v1/claims/" `
+  -ContentType "application/json" `
+  -Body '{
+    "claim_id": "TEST-BC-001",
+    "client_id": "CLIENT-TEST",
+    "claim_type": "danos_propios",
+    "text": "Buenos días, tuve un accidente el día 1 de junio. Adjunto el acta policial certificada, el aviso de accidente (formulario PEPIN-FRM-LR-0003), mi carnet de conducir, la matrícula del vehículo, la cédula del propietario, la cotización del taller por 3.200€ y fotos de los daños.",
+    "amount_requested": 3200.0,
+    "incident_date": "2025-06-01",
+    "reclamante_es_propietario": true,
+    "vehiculo_bajo_financiamiento": false,
+    "attachment_metadata": ["acta.pdf", "aviso_accidente.pdf", "carnet.jpg", "matricula.pdf", "cedula.pdf", "cotizacion_taller.pdf", "foto_danos_1.jpg", "foto_danos_2.jpg"]
+  }'
+```
+
+**Resultado esperado:**
+```json
+{
+  "claim_id": "TEST-BC-001",
+  "status": "extracting",
+  "message": "Agent BC: PROCEED_TO_RESOLUTION",
+  "doc_validation": {
+    "is_valid": true,
+    "missing_docs": [],
+    "pending_conditional": [],
+    "content_issues": {},
+    "data_validation": {
+      "poliza_vigente": "pass",
+      "prima_pagada": "pass",
+      "siniestro_reportado": "pass",
+      "cobertura_aplica": "pass",
+      "conductor_vs_titular": "pass",
+      "cobertura_restante": "pass",
+      "deducible_aplicable": "pass"
+    },
+    "arnes_poliza": "PEPIN-AUTO-2025-042",
+    "arnes_cobertura_restante_euros": 10000,
+    "arnes_deducible_euros": 300,
+    "next_action": "PROCEED_TO_RESOLUTION"
+  }
+}
+```
+
+---
+
+#### Test 2 — Documentación incompleta: faltan 3 documentos ⚠️
+
+```powershell
+Invoke-RestMethod -Method POST -Uri "http://localhost:8000/api/v1/claims/" `
+  -ContentType "application/json" `
+  -Body '{
+    "claim_id": "TEST-BC-002",
+    "client_id": "CLIENT-TEST",
+    "claim_type": "danos_propios",
+    "text": "Hola, tuve un accidente. Adjunto mi carnet de conducir y fotos del coche.",
+    "amount_requested": 1500.0,
+    "incident_date": "2025-06-01",
+    "reclamante_es_propietario": true,
+    "vehiculo_bajo_financiamiento": false,
+    "attachment_metadata": ["carnet.jpg", "foto_danos.jpg"]
+  }'
+```
+
+**Resultado esperado:** `next_action: REQUEST_MORE_INFO`, `missing_docs` con los 5 docs que faltan.
+
+---
+
+#### Test 3 — Póliza expirada (CLIENT-C) ❌
+
+`CLIENT-C` tiene póliza expirada el 01/01/2024 y prima sin pagar.
+
+```powershell
+Invoke-RestMethod -Method POST -Uri "http://localhost:8000/api/v1/claims/" `
+  -ContentType "application/json" `
+  -Body '{
+    "claim_id": "TEST-BC-003",
+    "client_id": "CLIENT-C",
+    "claim_type": "danos_propios",
+    "text": "Buenos días, adjunto el acta policial, aviso de accidente, carnet, matrícula, cédula, cotización y fotos de los daños.",
+    "amount_requested": 2000.0,
+    "incident_date": "2024-06-01",
+    "reclamante_es_propietario": true,
+    "vehiculo_bajo_financiamiento": false,
+    "attachment_metadata": ["acta.pdf", "aviso.pdf", "carnet.jpg", "matricula.pdf", "cedula.pdf", "cotizacion.pdf", "foto1.jpg"]
+  }'
+```
+
+**Resultado esperado:** `next_action: ESCALATE_HITL`, `data_validation.poliza_vigente: "fail"`, `data_validation.prima_pagada: "fail"`.
+
+---
+
+#### Test 4 — Vehículo bajo financiamiento (CLIENT-B) ⚠️
+
+`CLIENT-B` tiene el vehículo bajo financiamiento → requiere `certificacion_financiera`.
+
+```powershell
+Invoke-RestMethod -Method POST -Uri "http://localhost:8000/api/v1/claims/" `
+  -ContentType "application/json" `
+  -Body '{
+    "claim_id": "TEST-BC-004",
+    "client_id": "CLIENT-B",
+    "claim_type": "danos_propios",
+    "text": "Adjunto el acta policial, aviso de accidente, carnet, matrícula, cédula, cotización y fotos.",
+    "amount_requested": 2500.0,
+    "incident_date": "2024-06-01",
+    "reclamante_es_propietario": true,
+    "vehiculo_bajo_financiamiento": true,
+    "attachment_metadata": ["acta.pdf", "aviso.pdf", "carnet.jpg", "matricula.pdf", "cedula.pdf", "cotizacion.pdf", "foto1.jpg"]
+  }'
+```
+
+**Resultado esperado:** `next_action: REQUEST_MORE_INFO`, `missing_docs: ["certificacion_financiera"]`.
+
+---
+
+#### Test 5 — Cliente no registrado en ArNes
+
+```powershell
+Invoke-RestMethod -Method POST -Uri "http://localhost:8000/api/v1/claims/" `
+  -ContentType "application/json" `
+  -Body '{
+    "claim_id": "TEST-BC-005",
+    "client_id": "CLIENT-UNKNOWN",
+    "claim_type": "danos_propios",
+    "text": "Adjunto el acta policial, aviso de accidente, carnet, matrícula, cédula, cotización y fotos.",
+    "amount_requested": 1000.0,
+    "incident_date": "2025-06-01",
+    "reclamante_es_propietario": true,
+    "vehiculo_bajo_financiamiento": false,
+    "attachment_metadata": ["acta.pdf", "aviso.pdf", "carnet.jpg", "matricula.pdf", "cedula.pdf", "cotizacion.pdf", "foto1.jpg"]
+  }'
+```
+
+**Resultado esperado:** `arnes_found: false`, `data_validation` todo `"unknown"`, `next_action: ESCALATE_HITL`.
+
+---
+
+#### Test 6 — Verificar estado de agentes
+
+```powershell
+Invoke-RestMethod -Uri "http://localhost:8000/api/v1/agents/status"
+```
+
+**Resultado esperado:** `agent_bc` aparece como `"implemented"` (nota: el endpoint puede seguir mostrando `agent_b` — actualizar si procede).
+
+---
+
+### 13.4 Qué mirar en los logs del servidor
+
+Cuando ejecutes los tests, en la consola del servidor verás la traza completa:
+
+```
+INFO  Agent BC iniciado — expediente TEST-BC-001
+INFO  Agent BC fase 1: docs en mensaje → ['acta_policial', 'aviso_accidente', ...]
+INFO  Agent BC ArNes: póliza=PEPIN-AUTO-2025-042, vigente=pass
+INFO  Agent BC fase 3: contenido extraído de 7 adjuntos
+INFO  Agent BC completado — expediente TEST-BC-001 → PROCEED_TO_RESOLUTION
+```
+
+Si ves `STOP_COMPLIANCE_FLAG` en el Test 1, es normal (el mock de fraude genera un score aleatorio y a veces supera 0.30). Vuelve a ejecutar el mismo curl — en la siguiente ejecución el score será diferente.
+
+---
+
+### 13.5 Comparar esta rama con main
+
+Para ver la diferencia entre ambas arquitecturas ejecuta el mismo test en las dos ramas:
+
+```powershell
+# En main: Agent B responde con PROCEED_TO_AGENT_C (presencia de docs)
+git checkout main
+# arrancar servidor y ejecutar Test 1 → next_action: "PROCEED_TO_AGENT_C"
+
+# En esta rama: Agent BC responde con PROCEED_TO_RESOLUTION (validación completa)
+git checkout feature/agent-bc
+# arrancar servidor y ejecutar Test 1 → next_action: "PROCEED_TO_RESOLUTION"
+# Además, doc_validation incluye content_issues y content_extracted
+```
 
 ---
 
@@ -544,10 +832,13 @@ docker exec -it sca-backend pytest tests/test_e2e.py -v -s
 ### Ramas Git
 
 ```
-main          ← rama estable, solo merge con PR aprobado
-develop       ← rama de integración continua
-feature/XXX   ← una rama por tarea
+main               ← rama estable — Agent B + C separados (arquitectura original)
+feature/agent-bc   ← PROPUESTA — Agent B y C fusionados en un único nodo (ver sección 8)
+develop            ← rama de integración continua
+feature/XXX        ← una rama por tarea
 ```
+
+> Para revisar la propuesta de fusión: `git checkout feature/agent-bc` y leer la sección 8 y 13 de este README.
 
 ### Convención de commits
 
@@ -635,15 +926,19 @@ LOG_LEVEL=INFO
 - Creado `backend/app/agents/agent_b.py` — implementación completa del Agente B con enfoque híbrido (LLM + Python determinista)
 - LLM clasifica documentos desde texto libre del cliente y los mapea a los IDs del checklist SP-PCS-009.1
 - Validación determinista de 7 documentos obligatorios + 2 condicionales contra `checklist_danos_propios.json`
+- Creado `backend/data/checklist_danos_propios.json` — fuente de verdad del proceso SP-PCS-009.1 (docs obligatorios, condicionales y validaciones de datos)
+- **Mock ArNes:** creado `backend/data/mock_arnes.json` con 4 pólizas ficticias de demo (CLIENT-A, CLIENT-B, CLIENT-C, CLIENT-TEST); simula el sistema core asegurador legacy
+- **Tool `query_arnes`** añadido a `claim_tools.py`: consulta el mock ArNes y devuelve `pass`/`fail`/`unknown` para las 7 validaciones de datos (`poliza_vigente`, `prima_pagada`, `siniestro_reportado`, `cobertura_aplica`, `conductor_vs_titular`, `cobertura_restante`, `deducible_aplicable`)
+- `data_validation` en la salida de Agent B ahora contiene valores reales de ArNes en lugar de `"unknown"`; un `fail` en cualquier validación ArNes bloquea el avance del expediente
 - Cribado temprano de cumplimiento (OFAC/fraude) vía `check_fraud` antes de invocar al Agente C
 - Solicitud automática de documentación faltante al cliente vía `request_more_info`
-- Chain-of-Thought visible generado por LLM y persistido en `agent_decisions.reasoning`
-- Salida estructurada: `is_valid`, `missing_docs`, `pending_conditional`, `data_validation`, `next_action`, `reasoning`
+- Chain-of-Thought visible generado por LLM y persistido en `agent_decisions.reasoning`; incluye resultado de ArNes, docs faltantes y score de fraude
 - Actualizado `orchestrator.py`: `ClaimState` ampliado con `doc_validation` y `agent_b_next_action`; stub reemplazado por `agent_b_node`; añadido router condicional `route_after_agent_b`; `process_claim` acepta `claim_context`
-- Actualizado `claims.py`: `ClaimRequest` con campos `reclamante_es_propietario`, `vehiculo_bajo_financiamiento`, `attachment_metadata`; endpoint POST conectado al orquestador; `ClaimResponse` devuelve `doc_validation`
-- Actualizado `claim_tools.py`: corregidos los 7 IDs de documentos obligatorios en `validate_documents`
+- Actualizado `claims.py`: `ClaimRequest` con campos `incident_date` (fecha del siniestro, YYYY-MM-DD), `reclamante_es_propietario`, `vehiculo_bajo_financiamiento`, `attachment_metadata`; endpoint POST conectado al orquestador; `ClaimResponse` devuelve `doc_validation`
+- Actualizado `claim_tools.py`: corregidos los 7 IDs de documentos obligatorios en `validate_documents`; añadido `query_arnes` (9 tools en total)
 - Actualizado `models.py` e `init.sql`: añadido estado `compliance_flagged` al enum `ClaimStatus`
 - Actualizado `agents.py`: Agente B marcado como `implemented`
+- Añadido modo `MOCK_LLM=true` en `.env`: permite ejecutar el sistema completo sin créditos de API usando extracción por palabras clave y CoT por plantilla
 
 **Infraestructura — completado 15/05/2026**
 - Docker Compose con 5 servicios operativos (backend, frontend, chromadb, mariadb, adminer)
@@ -655,12 +950,11 @@ LOG_LEVEL=INFO
 - Frontend Streamlit skeleton operativo
 
 **Pendiente**
-- Dataset sintético de siniestros
 - Agentes C, D, E, G
-- Ingesta de pólizas en ChromaDB
-- Mock de ArNes (validaciones de datos: póliza vigente, prima pagada)
-- Dashboard Streamlit completo
+- Ingesta de pólizas en ChromaDB y dataset sintético de siniestros
+- Dashboard Streamlit completo con CoT visible
 - Tests E2E
+- Entrega 3: integración Agent B ↔ Agent C (validación de contenido de adjuntos via VLM)
 
 ### v0.1.0 — Entrega 1 *(entregada 08/05/2026)*
 - Diagnóstico AS-IS del proceso de Seguros Pepín

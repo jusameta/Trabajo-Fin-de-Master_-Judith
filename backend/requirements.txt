@@ -8,6 +8,7 @@ pydantic-settings==2.3.1
 anthropic==0.29.0
 langchain==0.2.6
 langchain-anthropic==0.1.19
+# langchain-google-genai>=2.0.0  # alternativa temporal si no hay créditos Claude
 langgraph==0.1.14
 langchain-chroma==0.1.2
 
