@@ -7,13 +7,25 @@ substituiran per integracions reals.
 """
 from __future__ import annotations
 
+import json
 import logging
 import random
-from datetime import datetime
+from datetime import date, datetime
+from pathlib import Path
 
 from langchain_core.tools import tool
 
 logger = logging.getLogger(__name__)
+
+_ARNES_PATH = Path(__file__).parent.parent.parent / "data" / "mock_arnes.json"
+
+
+def _load_arnes_data() -> list[dict]:
+    try:
+        with _ARNES_PATH.open(encoding="utf-8") as f:
+            return json.load(f)["policies"]
+    except Exception:
+        return []
 
 
 # ── Tools que pot cridar l'orquestrador ───────────────────────────────────
@@ -222,6 +234,66 @@ def log_decision(claim_id: str, agent: str, reasoning: str, action: str) -> dict
         "agent": agent,
         "action": action,
         "stored_at": datetime.utcnow().isoformat(),
+    }
+
+
+@tool
+def query_arnes(claim_id: str, client_id: str, incident_date: str) -> dict:
+    """
+    Consulta el sistema core ArNes para verificar el estado de la póliza del cliente.
+
+    Args:
+        claim_id: ID del expediente.
+        client_id: Identificador del cliente en ArNes.
+        incident_date: Fecha del siniestro en formato YYYY-MM-DD.
+
+    Returns:
+        found (bool), validaciones con 7 comprobaciones pass/fail/unknown,
+        cobertura_restante_euros, deducible_euros.
+    """
+    policies = _load_arnes_data()
+    policy = next((p for p in policies if p["client_id"] == client_id), None)
+
+    _unknown_validaciones = {
+        v: "unknown" for v in [
+            "poliza_vigente", "prima_pagada", "siniestro_reportado",
+            "cobertura_aplica", "conductor_vs_titular",
+            "cobertura_restante", "deducible_aplicable",
+        ]
+    }
+
+    if not policy:
+        return {"claim_id": claim_id, "client_id": client_id, "found": False,
+                "validaciones": _unknown_validaciones}
+
+    try:
+        incident_dt = date.fromisoformat(incident_date)
+        vigente = (date.fromisoformat(policy["poliza_inicio"])
+                   <= incident_dt
+                   <= date.fromisoformat(policy["poliza_fin"]))
+    except (ValueError, TypeError):
+        vigente = False
+
+    cobertura_aplica = "daños_propios" in policy.get("coberturas", [])
+
+    validaciones = {
+        "poliza_vigente":       "pass" if vigente else "fail",
+        "prima_pagada":         "pass" if policy["prima_pagada"] else "fail",
+        "siniestro_reportado":  "fail" if policy["siniestro_reportado"] else "pass",
+        "cobertura_aplica":     "pass" if cobertura_aplica else "fail",
+        "conductor_vs_titular": "pass" if policy["conductor_en_poliza"] else "fail",
+        "cobertura_restante":   "pass" if policy["cobertura_restante_euros"] > 0 else "fail",
+        "deducible_aplicable":  "pass",
+    }
+
+    return {
+        "claim_id": claim_id,
+        "client_id": client_id,
+        "found": True,
+        "numero_poliza": policy["numero_poliza"],
+        "cobertura_restante_euros": policy["cobertura_restante_euros"],
+        "deducible_euros": policy["deducible_euros"],
+        "validaciones": validaciones,
     }
 
 

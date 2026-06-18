@@ -1,0 +1,56 @@
+{
+  "policies": [
+    {
+      "client_id": "CLIENT-TEST",
+      "numero_poliza": "SP-2024-TEST-001",
+      "poliza_inicio": "2024-01-01",
+      "poliza_fin": "2026-12-31",
+      "prima_pagada": true,
+      "siniestro_reportado": false,
+      "coberturas": ["daños_propios", "responsabilidad_civil", "robo"],
+      "conductor_en_poliza": true,
+      "cobertura_restante_euros": 10000,
+      "deducible_euros": 300,
+      "financiamiento": false
+    },
+    {
+      "client_id": "CLIENT-A",
+      "numero_poliza": "SP-2024-A-001",
+      "poliza_inicio": "2024-01-01",
+      "poliza_fin": "2025-12-31",
+      "prima_pagada": true,
+      "siniestro_reportado": false,
+      "coberturas": ["daños_propios", "responsabilidad_civil"],
+      "conductor_en_poliza": true,
+      "cobertura_restante_euros": 10000,
+      "deducible_euros": 300,
+      "financiamiento": false
+    },
+    {
+      "client_id": "CLIENT-B",
+      "numero_poliza": "SP-2024-B-001",
+      "poliza_inicio": "2023-06-01",
+      "poliza_fin": "2025-12-31",
+      "prima_pagada": true,
+      "siniestro_reportado": false,
+      "coberturas": ["daños_propios", "responsabilidad_civil"],
+      "conductor_en_poliza": true,
+      "cobertura_restante_euros": 6800,
+      "deducible_euros": 500,
+      "financiamiento": true
+    },
+    {
+      "client_id": "CLIENT-C",
+      "numero_poliza": "SP-2023-C-001",
+      "poliza_inicio": "2023-01-01",
+      "poliza_fin": "2024-01-01",
+      "prima_pagada": false,
+      "siniestro_reportado": false,
+      "coberturas": ["responsabilidad_civil"],
+      "conductor_en_poliza": true,
+      "cobertura_restante_euros": 0,
+      "deducible_euros": 0,
+      "financiamiento": false
+    }
+  ]
+}

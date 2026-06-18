@@ -1,12 +1,21 @@
 """
-Agent A — Orquestrador de triatge i enrutament.
+Agent A — Orquestador central (hub de comunicación entre agentes).
 
-Implementa el patró ReAct (Reason → Act → Observe) via LangGraph.
-Gestiona l'estat de cada expedient i delega als agents especialitzats.
+Patrón: el orquestador es el ÚNICO punto de comunicación entre agentes.
+Ningún agente habla directamente con otro; todo pasa por aquí.
+
+Flujo con imágenes:
+  triage → agent_b (Fase 1: texto + ArNes)
+         → [si images_pending] → agent_c (lectura de imágenes)
+                               → agent_b (Fase 2: validación completa)
+         → [si no hay imágenes] → validación completa directa → END
+
+Implementa el patrón ReAct (Reason → Act → Observe) via LangGraph.
 """
 from __future__ import annotations
 
 import logging
+import os
 from typing import Annotated, TypedDict
 
 from langchain_anthropic import ChatAnthropic
@@ -20,8 +29,10 @@ from app.agents.agent_b import agent_b_node
 
 logger = logging.getLogger(__name__)
 
+_MOCK_LLM = os.getenv("MOCK_LLM", "false").lower() in ("true", "1", "yes")
 
-# ── State ──────────────────────────────────────────────────────────────────
+
+# ── State compartido entre todos los agentes ───────────────────────────────
 
 class ClaimState(TypedDict):
     claim_id: str
@@ -31,13 +42,17 @@ class ClaimState(TypedDict):
     policy_check: dict | None
     decision: str | None
     hitl_required: bool
-    # Agent B
+    # Agent B — validación documental
     submitted_docs: list[str]
     doc_validation: dict | None
     agent_b_next_action: str | None
+    arnes_result: dict | None
+    # Agent B ↔ Agent C — procesamiento de imágenes via orquestador
+    images_pending: list[str]       # B detecta imágenes → orquestador envía a C
+    image_descriptions: dict | None  # C devuelve descripciones → orquestador envía a B
 
 
-# ── LLM ────────────────────────────────────────────────────────────────────
+# ── LLM del orquestador ────────────────────────────────────────────────────
 
 def _build_llm() -> ChatAnthropic:
     return ChatAnthropic(
@@ -47,12 +62,14 @@ def _build_llm() -> ChatAnthropic:
     ).bind_tools(AGENT_TOOLS)
 
 
-# ── Nodes ──────────────────────────────────────────────────────────────────
+# ── Nodo triage ────────────────────────────────────────────────────────────
 
 def triage_node(state: ClaimState) -> dict:
-    """
-    Analitza la reclamació entrant i decideix el primer agent a activar.
-    """
+    """Analiza la reclamación entrante y decide el primer agente a activar."""
+    if _MOCK_LLM:
+        # En modo mock: siempre ir directamente a validación documental
+        return {}
+
     llm = _build_llm()
     system = (
         "Ets l'Agent A — Orquestrador del sistema Smart-Claims de Seguros Pepín. "
@@ -68,77 +85,99 @@ def triage_node(state: ClaimState) -> dict:
 
 
 def route_after_triage(state: ClaimState) -> str:
-    """Router: decideix el proper node basant-se en les tool_calls."""
+    """
+    Router post-triage. En mock o sin tool_call → agent_b por defecto.
+    Con LLM real: el modelo decide llamando a una tool de enrutamiento.
+    """
     last = state["messages"][-1]
     if hasattr(last, "tool_calls") and last.tool_calls:
-        tool_name = last.tool_calls[0]["name"]
         routing_map = {
             "validate_documents": "agent_b",
-            "extract_multimodal":  "agent_c",
-            "check_policy":        "agent_d",
-            "resolve_claim":       "agent_e",
-            "check_fraud":         "agent_g",
+            "check_policy":       "agent_d",
+            "check_fraud":        "agent_g",
         }
-        return routing_map.get(tool_name, END)
-    return END
+        return routing_map.get(last.tool_calls[0]["name"], "agent_b")
+    return "agent_b"
 
+
+# ── Nodo HITL ──────────────────────────────────────────────────────────────
 
 def hitl_node(state: ClaimState) -> dict:
-    """
-    Human-in-the-Loop: pausa el flux per a revisió humana.
-    Activat quan l'import supera el llindar o la confiança és baixa.
-    """
-    logger.info("HITL activat per l'expedient %s", state["claim_id"])
+    """Human-in-the-Loop: pausa el flujo para revisión humana."""
+    logger.info("HITL activado — expediente %s", state["claim_id"])
     return {
         "hitl_required": True,
         "status": ClaimStatus.PENDING_REVIEW,
     }
 
 
-# ── Graph ──────────────────────────────────────────────────────────────────
+# ── Routing post-Agent B ───────────────────────────────────────────────────
+
+def route_after_agent_b(state: ClaimState) -> str:
+    """
+    Decide el siguiente nodo después de que B termine.
+
+    · Si B detectó imágenes (images_pending) → orquestador envía a C.
+    · Si B emitió veredicto final → END / hitl según next_action.
+    """
+    if state.get("images_pending"):
+        logger.debug("Orquestador: images_pending detectado → agent_c")
+        return "agent_c"
+
+    return {
+        "PROCEED_TO_RESOLUTION": END,
+        "REQUEST_MORE_INFO":     END,
+        "STOP_COMPLIANCE_FLAG":  END,
+        "ESCALATE_HITL":         "hitl",
+    }.get(state.get("agent_b_next_action"), END)
+
+
+# ── Routing post-Agent C ───────────────────────────────────────────────────
+
+def route_after_agent_c(state: ClaimState) -> str:
+    """C siempre devuelve el control a B (Fase 2) para validación completa."""
+    logger.debug("Orquestador: Agent C completado → agent_b Fase 2")
+    return "agent_b"
+
+
+# ── Stubs para agentes pendientes de implementación ───────────────────────
+
+def _stub(name: str):
+    def _node(state: ClaimState) -> dict:
+        logger.debug("Agente %s (stub) invocado — expediente %s", name, state["claim_id"])
+        return {}
+    _node.__name__ = name
+    return _node
+
+
+# ── Construcción del grafo ─────────────────────────────────────────────────
 
 def build_orchestrator() -> StateGraph:
     graph = StateGraph(ClaimState)
 
-    graph.add_node("triage", triage_node)
-    graph.add_node("hitl",   hitl_node)
-
+    graph.add_node("triage",  triage_node)
+    graph.add_node("hitl",    hitl_node)
     graph.add_node("agent_b", agent_b_node)
+
+    # Agent C: stub hasta que el equipo lo implemente.
+    # El routing B→C→B ya está configurado; solo hay que reemplazar el stub.
     graph.add_node("agent_c", _stub("agent_c"))
     graph.add_node("agent_d", _stub("agent_d"))
     graph.add_node("agent_e", _stub("agent_e"))
     graph.add_node("agent_g", _stub("agent_g"))
 
     graph.set_entry_point("triage")
-    graph.add_conditional_edges("triage", route_after_triage)
-    graph.add_conditional_edges("agent_b", route_after_agent_b)
+    graph.add_conditional_edges("triage",   route_after_triage)
+    graph.add_conditional_edges("agent_b",  route_after_agent_b)
+    graph.add_conditional_edges("agent_c",  route_after_agent_c)
 
     return graph.compile()
 
 
-def route_after_agent_b(state: ClaimState) -> str:
-    """Router: decide el siguiente nodo tras la validación documental del Agente B."""
-    return {
-        "PROCEED_TO_AGENT_C":   "agent_c",
-        "REQUEST_MORE_INFO":    END,
-        "STOP_COMPLIANCE_FLAG": END,
-        "ESCALATE_HITL":        "hitl",
-    }.get(state.get("agent_b_next_action"), END)
-
-
-def _stub(name: str):
-    """Stub temporal fins que cada agent estigui implementat."""
-    def _node(state: ClaimState) -> dict:
-        logger.debug("Agent %s stub cridat per %s", name, state["claim_id"])
-        return {}
-    _node.__name__ = name
-    return _node
-
-
-# ── Public API ─────────────────────────────────────────────────────────────
-
 orchestrator = build_orchestrator()
 
+
+# ── API pública ────────────────────────────────────────────────────────────
 
 async def process_claim(
     claim_id: str,
@@ -146,27 +185,30 @@ async def process_claim(
     claim_context: dict | None = None,
 ) -> ClaimState:
     """
-    Punto de entrada público: recibe una reclamación y ejecuta el grafo de agentes.
+    Punto de entrada: recibe una reclamación y ejecuta el grafo de agentes.
 
     Args:
         claim_id: Identificador único del expediente.
-        claim_text: Texto de la reclamación (correo, formulario web, WhatsApp, etc.).
-        claim_context: Datos del cliente y metadatos de adjuntos (client_id, amounts,
-                       reclamante_es_propietario, vehiculo_bajo_financiamiento, etc.).
+        claim_text: Texto de la reclamación (correo, WhatsApp, formulario web...).
+        claim_context: Metadatos del cliente y del siniestro (client_id, amounts,
+                       incident_date, attachment_metadata, etc.).
 
     Returns:
-        Estado final del grafo con la decisión y el razonamiento CoT.
+        Estado final del grafo con decisión y razonamiento CoT.
     """
     initial_state: ClaimState = {
-        "claim_id": claim_id,
-        "messages": [HumanMessage(content=claim_text)],
-        "status": ClaimStatus.OPEN,
-        "extracted_data": claim_context or {},
-        "policy_check": None,
-        "decision": None,
-        "hitl_required": False,
-        "submitted_docs": [],
-        "doc_validation": None,
-        "agent_b_next_action": None,
+        "claim_id":             claim_id,
+        "messages":             [HumanMessage(content=claim_text)],
+        "status":               ClaimStatus.OPEN,
+        "extracted_data":       claim_context or {},
+        "policy_check":         None,
+        "decision":             None,
+        "hitl_required":        False,
+        "submitted_docs":       [],
+        "doc_validation":       None,
+        "agent_b_next_action":  None,
+        "arnes_result":         None,
+        "images_pending":       [],
+        "image_descriptions":   None,
     }
     return await orchestrator.ainvoke(initial_state)

@@ -71,25 +71,53 @@ El sistema se organiza en cinco capas funcionales orquestadas por LangGraph con 
 
 ### Flujo de una reclamación
 
+**Principio clave:** el Agente A es el **único punto de comunicación** entre agentes.
+Ningún agente habla directamente con otro; todo pasa por el orquestador.
+
 ```
-Cliente envía reclamación
+Cliente envía reclamación (email / WhatsApp / API)
         │
         ▼
-[A] Orquestador — triaje y enrutamiento
+[A] Orquestador — hub central, único router entre agentes
         │
-        ├──► [G] Verificación OFAC/fraude (filtro temprano)
+        ▼
+[B] Agente B — Fase 1: lee TODO el texto
+        │  · Extrae doc_ids del mensaje y adjuntos textuales
+        │  · Consulta ArNes (vigencia póliza, prima, cobertura)
+        │  · Detecta imágenes adjuntas → las pone en images_pending
         │
-        ├──► [B] Validación documental
-        │         └── ¿Faltan documentos? → solicitar al cliente
+        ├─ Si hay imágenes ──────────────────────────────────────────┐
+        │                                                            │
+        │       [A] Orquestador enruta a C                         │
+        │               │                                           │
+        │               ▼                                           │
+        │       [C] Agente C — lector puro de imágenes             │
+        │               · Recibe imagen, describe en texto lo que ve│
+        │               · No conoce el expediente, no decide nada   │
+        │               · Devuelve image_descriptions al orquestador│
+        │               │                                           │
+        │       [A] Orquestador devuelve descripciones a B ◄────────┘
         │
-        ├──► [C] Extracción VLM (fotos, facturas, actas)
+        ▼
+[B] Agente B — Fase 2: validación completa
+        │  · Incorpora descripciones de C como texto más
+        │  · Valida todos los docs (texto + imagen) contra checklist
+        │  · Cribado cumplimiento/fraude (Agent G)
+        │  · Emite veredicto con CoT reasoning
         │
-        ├──► [D] Verificación de cobertura via RAG
-        │
-        └──► [E] Decisión autónoma
-                  ├── Importe ≤ umbral → PAGO automático
-                  ├── Importe > umbral → HITL (revisión humana)
-                  └── Sin cobertura   → RECHAZO justificado
+        ├──► REQUEST_MORE_INFO    → solicitud automática al cliente
+        ├──► STOP_COMPLIANCE_FLAG → bloqueo (OFAC/fraude)
+        ├──► ESCALATE_HITL        → revisión humana
+        └──► PROCEED_TO_RESOLUTION
+                    │
+                    ▼
+             [D] Verificación cobertura (RAG) ← pendiente
+                    │
+                    ▼
+             [E] Resolución autónoma ← pendiente
+                    ├── Importe ≤ umbral → PAGO automático
+                    ├── Importe > umbral → HITL (revisión humana)
+                    └── Sin cobertura   → RECHAZO justificado
 ```
 
 ---
@@ -127,17 +155,20 @@ TFM/                            # Raíz del repositorio Git
 ├── backend/
 │   ├── Dockerfile
 │   ├── requirements.txt
+│   ├── data/
+│   │   ├── checklist_danos_propios.json  # Checklist SP-PCS-009.1 ✅
+│   │   └── mock_arnes.json               # Pólizas de demo para ArNes ✅
 │   ├── app/
 │   │   ├── main.py             # Entrypoint FastAPI
 │   │   ├── agents/
-│   │   │   ├── orchestrator.py # Agente A — LangGraph ReAct ✅
+│   │   │   ├── orchestrator.py # Agente A — hub central, routing B↔C ✅
 │   │   │   ├── agent_b.py      # Agente B — Validación documental ✅
-│   │   │   ├── agent_c.py      # Extracción multimodal VLM (pendiente)
-│   │   │   ├── agent_d.py      # Verificación cobertura RAG (pendiente)
-│   │   │   ├── agent_e.py      # Resolución autónoma (pendiente)
-│   │   │   └── agent_g.py      # Fraude y cumplimiento (pendiente)
+│   │   │   ├── agent_c.py      # Agente C — VLM lector imágenes (PENDIENTE — routing listo)
+│   │   │   ├── agent_d.py      # Agente D — Cobertura RAG (pendiente)
+│   │   │   ├── agent_e.py      # Agente E — Resolución autónoma (pendiente)
+│   │   │   └── agent_g.py      # Agente G — Fraude y cumplimiento (pendiente)
 │   │   ├── tools/
-│   │   │   └── claim_tools.py  # Mock APIs (8 tools) ✅
+│   │   │   └── claim_tools.py  # Mock APIs (9 tools) ✅
 │   │   ├── rag/
 │   │   │   ├── ingest.py       # Ingesta de pólizas a ChromaDB (pendiente)
 │   │   │   └── retriever.py    # Retriever semántico (pendiente)
@@ -348,45 +379,124 @@ docker exec -it sca-mariadb mariadb \
 
 ## 8. Agentes implementados
 
-### Agente A — Orquestador (LangGraph ReAct) ✅
+### Agente A — Orquestador (hub central) ✅
 
 **Fichero:** `backend/app/agents/orchestrator.py`
 
-Cerebro central del sistema. Recibe la reclamación, analiza el contenido y decide qué agente especializado debe intervenir. Gestiona el estado de cada expediente y activa el mecanismo HITL cuando el importe supera el umbral configurado.
+**Rol:** es el ÚNICO punto de comunicación entre agentes. Ningún agente habla directamente con otro; todo pasa por aquí. Gestiona el estado compartido (`ClaimState`) y el routing entre nodos del grafo LangGraph.
 
-- **Patrón:** ReAct (Reason → Act → Observe → Reason...)
-- **Estado:** `ClaimState` (TypedDict con LangGraph)
-- **HITL:** se activa cuando `amount > HITL_AMOUNT_THRESHOLD`
+- **Patrón:** ReAct (Reason → Act → Observe) via LangGraph
+- **Estado:** `ClaimState` (TypedDict) — compartido por todos los agentes
+- **HITL:** se activa vía `route_after_agent_b` cuando B devuelve `ESCALATE_HITL`
+- **MOCK_LLM:** si `MOCK_LLM=true`, el triage salta el LLM y va directamente a Agent B
+
+**Routing implementado:**
+
+| Desde | Condición | Hacia |
+|---|---|---|
+| triage | siempre (o tool `validate_documents`) | agent_b |
+| agent_b | `images_pending` no vacío | agent_c |
+| agent_b | `PROCEED_TO_RESOLUTION` / `REQUEST_MORE_INFO` / `STOP_COMPLIANCE_FLAG` | END |
+| agent_b | `ESCALATE_HITL` | hitl |
+| agent_c | siempre | agent_b (Fase 2) |
+
+**Campos nuevos en `ClaimState`:**
+
+```python
+arnes_result: dict | None        # resultado ArNes calculado por B en Fase 1
+images_pending: list[str]        # imágenes que B detectó y envía a C
+image_descriptions: dict | None  # descripciones en texto que C devuelve a B
+```
+
+---
 
 ### Agente B — Validación documental ✅
 
 **Fichero:** `backend/app/agents/agent_b.py`
 
-Primer filtro de calidad del expediente. Recibe el mensaje de texto libre del cliente (email, WhatsApp, formulario web) junto a los metadatos de los archivos adjuntos, y determina si la documentación aportada es suficiente para iniciar el trámite.
+Primer filtro de calidad del expediente. Trabaja **siempre sobre texto**. Cuando encuentra imágenes, las delega al Agente C a través del orquestador y espera la descripción textual para incorporarla a su validación.
 
-**Enfoque híbrido:**
-- **LLM (Claude):** entiende el mensaje del cliente en lenguaje natural e identifica qué documentos ha aportado, mapeando expresiones coloquiales ("adjunto mi carnet") a los IDs del checklist (`licencia_conducir`)
-- **Python determinista:** cruza los doc_ids identificados contra el checklist `SP-PCS-009.1` (7 documentos obligatorios + 2 condicionales) y decide la acción siguiente
-- **CoT visible:** genera un razonamiento Chain-of-Thought que queda almacenado en `agent_decisions` para trazabilidad y demo ante el tribunal
+**Arquitectura en dos fases:**
 
-**Flujo:**
-1. LLM extrae doc_ids del mensaje del cliente
-2. Validación determinista contra `checklist_danos_propios.json`
-3. Cribado de cumplimiento (check_fraud / Agent G) — si flag → `STOP_COMPLIANCE_FLAG`
-4. Si faltan docs → `request_more_info` al cliente → `REQUEST_MORE_INFO`
-5. Si todo OK → `PROCEED_TO_AGENT_C`
+**Fase 1 — Texto puro:**
+1. Separa adjuntos textuales (PDF, formularios) de imágenes (JPG, PNG...)
+2. Extrae doc_ids del mensaje del cliente y adjuntos de texto (LLM o keywords en MOCK_LLM)
+3. Consulta ArNes — verifica 7 validaciones de póliza (vigencia, prima, cobertura...)
+4. Si hay imágenes → pone `images_pending` en el estado y devuelve al orquestador
+5. Si no hay imágenes → pasa directamente a la Fase 2
 
-**Salida estructurada:** `is_valid`, `missing_docs`, `pending_conditional`, `data_validation`, `next_action`, `reasoning`
+**Fase 2 — Validación completa** (tras recibir descripciones de C):
+6. Extrae doc_ids adicionales de las descripciones textuales de C (mismo keyword matching)
+7. Valida expediente completo contra `checklist_danos_propios.json` (7 obligatorios + 2 condicionales)
+8. Cribado fraude/cumplimiento (Agent G) — si flag → `STOP_COMPLIANCE_FLAG`
+9. Genera Chain-of-Thought reasoning (LLM o determinista en MOCK_LLM)
+10. Emite veredicto con salida estructurada
 
-**Pain points cubiertos:** dependencia de procesos manuales · controles no integrados · solicitudes de info sin seguimiento.
+**Mock ArNes — `backend/data/mock_arnes.json`:**
 
-### Agente C — Extracción multimodal (VLM) *(pendiente)*
+| client_id | Póliza | Estado |
+|---|---|---|
+| CLIENT-TEST | SP-2024-TEST-001 | Todo OK, vigente hasta 2026-12-31 |
+| CLIENT-A | SP-2024-A-001 | OK, vigente hasta 2025-12-31 |
+| CLIENT-B | SP-2024-B-001 | OK, bajo financiamiento, 6.800€ restantes |
+| CLIENT-C | SP-2023-C-001 | EXPIRADA (hasta 2024-01-01), prima sin pagar |
 
-**Fichero:** `backend/app/agents/agent_c.py`
+**Salida estructurada:**
 
-Extrae datos estructurados de facturas, fotografías de daños y actas usando Claude con visión. Fallback a OCR (Tesseract) para documentos de baja calidad.
+```json
+{
+  "is_valid": true,
+  "missing_docs": [],
+  "pending_conditional": [],
+  "data_validation": {
+    "poliza_vigente": "pass",
+    "prima_pagada": "pass",
+    "siniestro_reportado": "pass",
+    "cobertura_aplica": "pass",
+    "conductor_vs_titular": "pass",
+    "cobertura_restante": "pass",
+    "deducible_aplicable": "pass"
+  },
+  "next_action": "PROCEED_TO_RESOLUTION",
+  "reasoning": "...(CoT)...",
+  "image_descriptions_summary": {"foto_danos.jpg": "Fotografía del vehículo..."},
+  "arnes_poliza": "SP-2024-TEST-001",
+  "arnes_cobertura_restante_euros": 10000,
+  "arnes_deducible_euros": 300
+}
+```
 
-**Pain points:** subjetividad en evaluación técnica · transcripción manual.
+**Pain points cubiertos:** dependencia de procesos manuales · controles no integrados · solicitudes de info sin seguimiento · validación de póliza manual.
+
+---
+
+### Agente C — Lector puro de imágenes (VLM) ⚠️ PENDIENTE DE IMPLEMENTACIÓN
+
+**Fichero:** `backend/app/agents/agent_c.py` — **por crear**
+
+**El routing ya está implementado** en el orquestador. Agent C es actualmente un stub (`_stub("agent_c")`). Solo hay que implementar el nodo.
+
+**Qué debe hacer Agent C (spec para el compañero que lo implemente):**
+
+- Recibe `state["images_pending"]` — lista de nombres de fichero de imagen
+- Para cada imagen: llamar a Claude Vision y obtener descripción en texto de lo que ve
+- Devolver `{"image_descriptions": {"foto.jpg": "Fotografía de..."}, "images_pending": []}`
+- **NO** conoce el expediente. **NO** valida nada. **NO** decide nada.
+- Es una capa de percepción: convierte píxeles en texto para que B pueda razonar
+
+**Interfaz del nodo (lo que B espera recibir):**
+
+```python
+def agent_c_node(state: ClaimState) -> dict:
+    images: list[str] = state.get("images_pending") or []
+    # ... llamar a VLM para cada imagen ...
+    return {
+        "image_descriptions": {filename: description_text, ...},
+        "images_pending": [],   # IMPORTANTE: limpiar la cola
+    }
+```
+
+**Pain points:** subjetividad en evaluación técnica · transcripción manual de documentos visuales.
 
 ### Agente D — Verificación de cobertura (RAG) *(pendiente)*
 
@@ -494,16 +604,28 @@ curl http://localhost:8080/api/v1/collections
 
 **Fichero:** `backend/app/tools/claim_tools.py`
 
-| Tool | Descripción |
-|---|---|
-| `validate_documents` | Verifica documentación y contrato vigente |
-| `extract_multimodal` | Extrae datos de imágenes y documentos via VLM |
-| `check_policy` | Consulta cobertura y límites via RAG |
-| `approve_payment` | Simula emisión de transferencia bancaria |
-| `send_rejection` | Simula envío de email de rechazo |
-| `request_more_info` | Simula solicitud de documentación adicional |
-| `check_fraud` | Verifica OFAC y calcula score de riesgo |
-| `log_decision` | Registra decisión y CoT en MariaDB |
+| Tool | Quién la usa | Descripción |
+|---|---|---|
+| `validate_documents` | Orquestador (triage) | Verifica documentación básica — legacy, B usa la suya propia |
+| `extract_multimodal` | Orquestador (triage) | Extrae datos de imágenes via VLM — Agent C lo reemplazará |
+| `query_arnes` | Agent B | Consulta el sistema core ArNes: vigencia, prima, cobertura, deducible |
+| `check_policy` | Agent D (pendiente) | Consulta cobertura y límites via RAG |
+| `approve_payment` | Agent E (pendiente) | Simula emisión de transferencia bancaria |
+| `send_rejection` | Agent E (pendiente) | Simula envío de email de rechazo |
+| `request_more_info` | Agent B | Simula solicitud de documentación adicional al cliente |
+| `check_fraud` | Agent B | Verifica OFAC y calcula score de riesgo (Agent G embebido) |
+| `log_decision` | Agent B | Registra decisión y CoT en MariaDB |
+
+**`query_arnes` — detalle:**
+
+```python
+query_arnes(claim_id, client_id, incident_date)
+# → { found: bool, validaciones: {poliza_vigente, prima_pagada,
+#     siniestro_reportado, cobertura_aplica, conductor_vs_titular,
+#     cobertura_restante, deducible_aplicable}, cobertura_restante_euros, deducible_euros }
+```
+
+Los datos vienen de `backend/data/mock_arnes.json` (4 pólizas de demo). En producción se sustituiría por la llamada HTTP al sistema ArNes real.
 
 ---
 
@@ -522,20 +644,105 @@ docker compose logs -f frontend   # Hot-reload automático al guardar
 
 ## 13. Testing
 
+### Modo MOCK_LLM — pruebas sin clave de API
+
+Activar `MOCK_LLM=true` permite probar todo el flujo sin llamar a la API de Anthropic:
+- Agent B usa keyword matching en lugar del LLM para identificar documentos
+- Agent B genera el CoT de forma determinista
+- El triage del orquestador salta el LLM y va directamente a Agent B
+
 ```bash
-docker exec -it sca-backend pytest tests/ -v
-docker exec -it sca-backend pytest tests/ --cov=app --cov-report=term-missing
-docker exec -it sca-backend pytest tests/test_e2e.py -v -s
+# En backend/.env (o como variable de entorno)
+MOCK_LLM=true
 ```
 
-| Escenario | Resultado esperado |
-|---|---|
-| Daños propios + docs completos + importe bajo | Pago automático |
-| Daños propios + docs completos + importe alto | HITL activado |
-| Tipo de siniestro no cubierto | Rechazo justificado |
-| Documentación incompleta | Solicitud de información |
-| Cliente en lista OFAC | Bloqueo en filtro temprano |
-| Score de fraude alto | HITL activado |
+### Pruebas con curl (PowerShell)
+
+**Escenario 1 — Happy path: todos los docs, póliza vigente**
+```powershell
+Invoke-RestMethod -Method Post -Uri http://localhost:8000/api/v1/claims/ `
+  -ContentType "application/json" `
+  -Body '{
+    "claim_id": "TEST-001",
+    "client_id": "CLIENT-TEST",
+    "claim_type": "danos_propios",
+    "text": "Buenos dias, tuve un accidente el dia 8. Adjunto el acta policial, aviso de accidente, carnet de conducir, matricula, cedula del propietario, cotizacion del taller y fotos del vehiculo.",
+    "amount_requested": 3200.0,
+    "incident_date": "2025-06-08",
+    "reclamante_es_propietario": true,
+    "vehiculo_bajo_financiamiento": false,
+    "attachment_metadata": ["acta.pdf","aviso_accidente.pdf","carnet.pdf","matricula.pdf","cedula.pdf","cotizacion.pdf","foto_danos_1.jpg","foto_danos_2.jpg"]
+  }'
+# Resultado esperado: next_action = PROCEED_TO_RESOLUTION, is_valid = true
+# Nota: las fotos irán a Agent C (stub), B las procesará con image_descriptions={}
+```
+
+**Escenario 2 — Docs faltantes**
+```powershell
+Invoke-RestMethod -Method Post -Uri http://localhost:8000/api/v1/claims/ `
+  -ContentType "application/json" `
+  -Body '{
+    "claim_id": "TEST-002",
+    "client_id": "CLIENT-TEST",
+    "claim_type": "danos_propios",
+    "text": "Hola, tuve un accidente. Adjunto mi carnet y una foto del coche.",
+    "amount_requested": 1500.0,
+    "incident_date": "2025-06-08",
+    "attachment_metadata": ["carnet.pdf","foto.jpg"]
+  }'
+# Resultado esperado: next_action = REQUEST_MORE_INFO, missing_docs = [acta_policial, aviso_accidente, matricula, cedula_propietario, cotizacion_reparacion]
+```
+
+**Escenario 3 — Póliza expirada (CLIENT-C)**
+```powershell
+Invoke-RestMethod -Method Post -Uri http://localhost:8000/api/v1/claims/ `
+  -ContentType "application/json" `
+  -Body '{
+    "claim_id": "TEST-003",
+    "client_id": "CLIENT-C",
+    "claim_type": "danos_propios",
+    "text": "Buenos dias, adjunto acta policial, aviso de accidente, carnet, matricula, cedula, cotizacion y fotos del vehiculo danado.",
+    "amount_requested": 2000.0,
+    "incident_date": "2025-03-15",
+    "reclamante_es_propietario": true,
+    "vehiculo_bajo_financiamiento": false,
+    "attachment_metadata": ["acta.pdf","aviso.pdf","carnet.pdf","matricula.pdf","cedula.pdf","cotizacion.pdf","foto.jpg"]
+  }'
+# Resultado esperado: is_valid = false (poliza_vigente: fail, prima_pagada: fail, cobertura_aplica: fail)
+# next_action = REQUEST_MORE_INFO o ESCALATE_HITL
+```
+
+**Escenario 4 — Condicional desconocido (propietario no informado)**
+```powershell
+Invoke-RestMethod -Method Post -Uri http://localhost:8000/api/v1/claims/ `
+  -ContentType "application/json" `
+  -Body '{
+    "claim_id": "TEST-004",
+    "client_id": "CLIENT-TEST",
+    "claim_type": "danos_propios",
+    "text": "Adjunto acta policial, aviso accidente, carnet, matricula, cedula, cotizacion y fotos.",
+    "amount_requested": 1800.0,
+    "incident_date": "2025-06-08",
+    "attachment_metadata": ["acta.pdf","aviso.pdf","carnet.pdf","matricula.pdf","cedula.pdf","cotizacion.pdf","foto.jpg"]
+  }'
+# reclamante_es_propietario = null → pending_conditional = [acto_venta_notarizado]
+```
+
+### Estado de agentes
+```powershell
+Invoke-RestMethod http://localhost:8000/api/v1/agents/status
+# agent_a: implemented | agent_b: implemented | agent_c..g: stub
+```
+
+### Escenarios de validación
+| Escenario | Cliente | Resultado esperado |
+|---|---|---|
+| Happy path (docs + póliza OK) | CLIENT-TEST | `PROCEED_TO_RESOLUTION`, `is_valid=true` |
+| Docs incompletos | CLIENT-TEST | `REQUEST_MORE_INFO`, lista `missing_docs` |
+| Póliza expirada | CLIENT-C | `is_valid=false`, `poliza_vigente=fail` |
+| Sin cobertura daños propios | CLIENT-C | `cobertura_aplica=fail` |
+| Propietario no informado | cualquiera | `pending_conditional=[acto_venta_notarizado]` |
+| Vehículo bajo financiamiento | CLIENT-B | `pending_conditional=[certificacion_financiera]` (si no se aporta) |
 
 ---
 
@@ -560,14 +767,16 @@ test(e2e): añadir caso de fraude OFAC
 
 ### Distribución de responsabilidades
 
-| Rol | Tareas principales |
-|---|---|
-| Dev1 — LangGraph | Agentes A, C, E · Schema MariaDB |
-| Dev2 — APIs & Tools | Agentes B, G · Mock APIs |
-| RAG — Data Eng. | Dataset sintético · ChromaDB · Agente D |
-| Frontend — UI | Streamlit app · Dashboard CoT |
-| Doc — Técnico | Memoria E2 · Catálogo herramientas · Manual |
-| Lead — QA | Integración E2E · Demo · Coordinación |
+| Rol | Tareas principales | Estado |
+|---|---|---|
+| Dev1 — LangGraph | **Agente C** (lector VLM) · Agente E · Schema MariaDB | Agent C pendiente — ver spec en §8 |
+| Dev2 — APIs & Tools | ~~Agentes B, G~~ · Mock APIs | **Agent B completado** ✅ |
+| RAG — Data Eng. | Dataset sintético · ChromaDB · Agente D | Pendiente |
+| Frontend — UI | Streamlit app · Dashboard CoT | Skeleton ✅ |
+| Doc — Técnico | Memoria E2 · Catálogo herramientas · Manual | En curso |
+| Lead — QA | Integración E2E · Demo · Coordinación | — |
+
+> **Para Dev1 (Agent C):** el routing B→C→B ya está cableado en el orquestador. Solo hay que implementar `agent_c_node` en `backend/app/agents/agent_c.py` según la spec de la sección §8. La interfaz del nodo está definida.
 
 ### Hitos de la Entrega 2
 
@@ -631,34 +840,58 @@ LOG_LEVEL=INFO
 
 ### v0.2.0 — Entrega 2 *(en curso)*
 
+**Arquitectura B↔C + ArNes — 18/06/2026**
+
+*Principio de diseño establecido:* el orquestador (A) es el único hub de comunicación. Ningún agente habla directamente con otro.
+
+- **`orchestrator.py` — reescrito:**
+  - `ClaimState` ampliado con `images_pending`, `image_descriptions`, `arnes_result`
+  - `triage_node` soporta `MOCK_LLM=true` (salta LLM, va directo a agent_b)
+  - `route_after_agent_b`: si `images_pending` → agent_c; si veredicto final → END/hitl
+  - `route_after_agent_c`: siempre → agent_b (Fase 2)
+  - Agent C registrado como stub con routing ya cableado — solo hay que implementar el nodo
+  - `process_claim` inicializa los nuevos campos del estado
+
+- **`agent_b.py` — reescrito con arquitectura 2 fases:**
+  - Fase 1: separa adjuntos texto/imagen, extrae doc_ids del texto, consulta ArNes, detecta imágenes → `images_pending`
+  - Fase 2: incorpora `image_descriptions` de C (keyword matching sobre texto), valida todo, emite veredicto
+  - `MOCK_LLM=true`: keyword matching en extracción de docs + CoT determinista (sin API)
+  - `next_action` actualizado: `PROCEED_TO_RESOLUTION` en lugar de `PROCEED_TO_AGENT_C`
+  - Salida incluye resumen de descripciones de imágenes y datos ArNes
+
+- **`claim_tools.py` — añadida tool `query_arnes`:**
+  - 7 validaciones: `poliza_vigente`, `prima_pagada`, `siniestro_reportado`, `cobertura_aplica`, `conductor_vs_titular`, `cobertura_restante`, `deducible_aplicable`
+  - Lee `backend/data/mock_arnes.json` — sustituible por HTTP call real en producción
+
+- **`mock_arnes.json` — creado:**
+  - 4 pólizas de demo: CLIENT-TEST (vigente OK), CLIENT-A (vigente OK), CLIENT-B (financiamiento), CLIENT-C (expirada, sin cobertura)
+
+- **`claims.py` — añadido `incident_date`:**
+  - Nuevo campo `incident_date: str | None` en `ClaimRequest`
+  - Se pasa a `claim_context` → lo usa `query_arnes` para verificar vigencia
+
+---
+
 **Agente B — Validación documental — 07/06/2026**
-- Creado `backend/app/agents/agent_b.py` — implementación completa del Agente B con enfoque híbrido (LLM + Python determinista)
-- LLM clasifica documentos desde texto libre del cliente y los mapea a los IDs del checklist SP-PCS-009.1
-- Validación determinista de 7 documentos obligatorios + 2 condicionales contra `checklist_danos_propios.json`
-- Cribado temprano de cumplimiento (OFAC/fraude) vía `check_fraud` antes de invocar al Agente C
-- Solicitud automática de documentación faltante al cliente vía `request_more_info`
-- Chain-of-Thought visible generado por LLM y persistido en `agent_decisions.reasoning`
-- Salida estructurada: `is_valid`, `missing_docs`, `pending_conditional`, `data_validation`, `next_action`, `reasoning`
-- Actualizado `orchestrator.py`: `ClaimState` ampliado con `doc_validation` y `agent_b_next_action`; stub reemplazado por `agent_b_node`; añadido router condicional `route_after_agent_b`; `process_claim` acepta `claim_context`
-- Actualizado `claims.py`: `ClaimRequest` con campos `reclamante_es_propietario`, `vehiculo_bajo_financiamiento`, `attachment_metadata`; endpoint POST conectado al orquestador; `ClaimResponse` devuelve `doc_validation`
-- Actualizado `claim_tools.py`: corregidos los 7 IDs de documentos obligatorios en `validate_documents`
-- Actualizado `models.py` e `init.sql`: añadido estado `compliance_flagged` al enum `ClaimStatus`
-- Actualizado `agents.py`: Agente B marcado como `implemented`
+- Creado `backend/app/agents/agent_b.py` — implementación completa con enfoque híbrido (LLM + Python determinista)
+- LLM clasifica documentos desde texto libre del cliente → IDs del checklist SP-PCS-009.1
+- Validación determinista: 7 documentos obligatorios + 2 condicionales
+- Cribado temprano de cumplimiento (OFAC/fraude) vía `check_fraud`
+- Solicitud automática de docs faltantes al cliente vía `request_more_info`
+- CoT visible generado por LLM, persistido en `agent_decisions.reasoning`
+- Actualizado `orchestrator.py`, `claims.py`, `claim_tools.py`, `models.py`, `init.sql`, `agents.py`
 
 **Infraestructura — completado 15/05/2026**
 - Docker Compose con 5 servicios operativos (backend, frontend, chromadb, mariadb, adminer)
 - Schema MariaDB: tablas `claims`, `agent_decisions`, `hitl_feedback` + seed de demo
 - FastAPI operativo: `/health`, `/api/v1/claims`, `/api/v1/agents/status`
-- Modelos SQLAlchemy async (`session.py`, `models.py`)
-- Agente A — Orquestador LangGraph ReAct
-- Mock APIs completas (8 tools `@tool` LangChain)
-- Frontend Streamlit skeleton operativo
+- Modelos SQLAlchemy async · Agente A LangGraph ReAct · Mock APIs (9 tools) · Frontend Streamlit skeleton
 
 **Pendiente**
+- Agente C — lector VLM de imágenes (routing listo, nodo pendiente — ver spec §8)
+- Agentes D, E, G
 - Dataset sintético de siniestros
-- Agentes C, D, E, G
 - Ingesta de pólizas en ChromaDB
-- Mock de ArNes (validaciones de datos: póliza vigente, prima pagada)
 - Dashboard Streamlit completo
 - Tests E2E
 
