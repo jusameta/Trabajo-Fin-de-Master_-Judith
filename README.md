@@ -35,35 +35,35 @@ Sistema agéntico de procesamiento multimodal y ejecución autónoma para la ges
 El sistema se organiza en cinco capas funcionales orquestadas por LangGraph con patrón ReAct (Reason → Act → Observe):
 
 ```
-┌─────────────────────────────────────────────────────────────────┐
+┌                 ┐
 │  CAPA 1 — Canales de entrada                                    │
 │  Email · Portal web · WhatsApp (simulado) · API REST            │
-└───────────────────────┬─────────────────────────────────────────┘
+└               ┬                 ┘
                         │
-┌───────────────────────▼─────────────────────────────────────────┐
+┌               ▼                 ┐
 │  CAPA 2 — Orquestación (Agente A)                               │
 │  LangGraph + ReAct · Gestión de estado por expediente           │
 │  Router de agentes · Human-in-the-Loop (HITL)                   │
-└───────┬───────┬───────┬──────────┬───────────┬──────────────────┘
+└                 ┬                 ┬                 ┬   ┬        ┬                   ┘
         │       │       │          │           │
        [B]     [C]     [D]        [E]         [G]
         │       │       │          │           │
-┌───────▼───────▼───────▼──────────▼───────────▼──────────────────┐
+┌                 ▼                 ▼                 ▼   ▼        ▼                   ┐
 │  CAPA 3 — Agentes especializados                                 │
 │  B: Validación documental    C: Extracción VLM                  │
 │  D: Cobertura RAG            E: Resolución autónoma             │
 │  G: Fraude y cumplimiento                                        │
-└───────────────────────┬─────────────────────────────────────────┘
+└               ┬                 ┘
                         │
-┌───────────────────────▼─────────────────────────────────────────┐
+┌               ▼                 ┐
 │  CAPA 4 — Datos y conocimiento                                  │
 │  ChromaDB (pólizas, RAG) · MariaDB (log decisiones, HITL)       │
-└───────────────────────┬─────────────────────────────────────────┘
+└               ┬                 ┘
                         │
-┌───────────────────────▼─────────────────────────────────────────┐
+┌               ▼                 ┐
 │  CAPA 5 — Integración simulada                                  │
 │  Mock APIs Python: pagos · notificaciones · sistemas legacy      │
-└─────────────────────────────────────────────────────────────────┘
+└                 ┘
 
   TRANSVERSAL T1: Seguridad (anonimización, control de acceso, auditoría)
   TRANSVERSAL T2: Observabilidad (trazas CoT, métricas, dashboard Streamlit)
@@ -86,7 +86,7 @@ Cliente envía reclamación (email / WhatsApp / API)
         │  · Consulta ArNes (vigencia póliza, prima, cobertura)
         │  · Detecta imágenes adjuntas → las pone en images_pending
         │
-        ├─ Si hay imágenes ──────────────────────────────────────────┐
+        ├      Si hay imágenes                 ┐
         │                                                            │
         │       [A] Orquestador enruta a C                         │
         │               │                                           │
@@ -96,7 +96,7 @@ Cliente envía reclamación (email / WhatsApp / API)
         │               · No conoce el expediente, no decide nada   │
         │               · Devuelve image_descriptions al orquestador│
         │               │                                           │
-        │       [A] Orquestador devuelve descripciones a B ◄────────┘
+        │       [A] Orquestador devuelve descripciones a B ◄                ┘
         │
         ▼
 [B] Agente B — Fase 2: validación completa
@@ -105,19 +105,19 @@ Cliente envía reclamación (email / WhatsApp / API)
         │  · Cribado cumplimiento/fraude (Agent G)
         │  · Emite veredicto con CoT reasoning
         │
-        ├──► REQUEST_MORE_INFO    → solicitud automática al cliente
-        ├──► STOP_COMPLIANCE_FLAG → bloqueo (OFAC/fraude)
-        ├──► ESCALATE_HITL        → revisión humana
-        └──► PROCEED_TO_RESOLUTION
+        ├    ► REQUEST_MORE_INFO    → solicitud automática al cliente
+        ├    ► STOP_COMPLIANCE_FLAG → bloqueo (OFAC/fraude)
+        ├    ► ESCALATE_HITL        → revisión humana
+        └    ► PROCEED_TO_RESOLUTION
                     │
                     ▼
              [D] Verificación cobertura (RAG) ← pendiente
                     │
                     ▼
              [E] Resolución autónoma ← pendiente
-                    ├── Importe ≤ umbral → PAGO automático
-                    ├── Importe > umbral → HITL (revisión humana)
-                    └── Sin cobertura   → RECHAZO justificado
+                    ├     Importe ≤ umbral → PAGO automático
+                    ├     Importe > umbral → HITL (revisión humana)
+                    └     Sin cobertura   → RECHAZO justificado
 ```
 
 ---
@@ -126,7 +126,7 @@ Cliente envía reclamación (email / WhatsApp / API)
 
 | Componente | Tecnología | Versión |
 |---|---|---|
-| LLM / VLM | Claude (Anthropic) | claude-sonnet-4-20250514 |
+| LLM / VLM | Gemini (Google) | gemini-2.0-flash |
 | Framework agéntico | LangGraph + LangChain | 0.1.14 / 0.2.6 |
 | Vector DB (RAG) | ChromaDB | 0.5.3 |
 | Base de datos | MariaDB | 11.3 |
@@ -145,60 +145,60 @@ Cliente envía reclamación (email / WhatsApp / API)
 ```
 TFM/                            # Raíz del repositorio Git
 │
-├── docker-compose.yml          # Orquestación de los 5 servicios
-├── .env.example                # Plantilla de variables de entorno
-├── .env                        # Variables reales (NO commitear)
-├── .gitignore
-├── setup.sh                    # Script de inicialización
-├── README.md                   # Este documento
+├     docker-compose.yml          # Orquestación de los 5 servicios
+├     .env.example                # Plantilla de variables de entorno
+├     .env                        # Variables reales (NO commitear)
+├     .gitignore
+├     setup.sh                    # Script de inicialización
+├     README.md                   # Este documento
 │
-├── backend/
-│   ├── Dockerfile
-│   ├── requirements.txt
-│   ├── data/
-│   │   ├── checklist_danos_propios.json  # Checklist SP-PCS-009.1 ✅
-│   │   └── mock_arnes.json               # Pólizas de demo para ArNes ✅
-│   ├── app/
-│   │   ├── main.py             # Entrypoint FastAPI
-│   │   ├── agents/
-│   │   │   ├── orchestrator.py # Agente A — hub central, routing B↔C ✅
-│   │   │   ├── agent_b.py      # Agente B — Validación documental ✅
-│   │   │   ├── agent_c.py      # Agente C — VLM lector imágenes (PENDIENTE — routing listo)
-│   │   │   ├── agent_d.py      # Agente D — Cobertura RAG (pendiente)
-│   │   │   ├── agent_e.py      # Agente E — Resolución autónoma (pendiente)
-│   │   │   └── agent_g.py      # Agente G — Fraude y cumplimiento (pendiente)
-│   │   ├── tools/
-│   │   │   └── claim_tools.py  # Mock APIs (9 tools) ✅
-│   │   ├── rag/
-│   │   │   ├── ingest.py       # Ingesta de pólizas a ChromaDB (pendiente)
-│   │   │   └── retriever.py    # Retriever semántico (pendiente)
-│   │   ├── db/
-│   │   │   ├── models.py       # Modelos SQLAlchemy ✅
-│   │   │   └── session.py      # Gestión de conexión async ✅
-│   │   └── routers/
-│   │       ├── claims.py       # POST /api/v1/claims ✅
-│   │       ├── agents.py       # GET  /api/v1/agents/status ✅
-│   │       └── health.py       # GET  /health ✅
-│   └── db/
-│       └── init.sql            # Schema inicial + seed de demo ✅
+├     backend/
+│   ├     Dockerfile
+│   ├     requirements.txt
+│   ├     data/
+│   │   ├     checklist_danos_propios.json  # Checklist SP-PCS-009.1 ✅
+│   │   └     mock_arnes.json               # Pólizas de demo para ArNes ✅
+│   ├     app/
+│   │   ├     main.py             # Entrypoint FastAPI
+│   │   ├     agents/
+│   │   │   ├     orchestrator.py # Agente A — hub central, routing B↔C ✅
+│   │   │   ├     agent_b.py      # Agente B — Validación documental ✅
+│   │   │   ├     agent_c.py      # Agente C — VLM lector imágenes (PENDIENTE — routing listo)
+│   │   │   ├     agent_d.py      # Agente D — Cobertura RAG (pendiente)
+│   │   │   ├     agent_e.py      # Agente E — Resolución autónoma (pendiente)
+│   │   │   └     agent_g.py      # Agente G — Fraude y cumplimiento (pendiente)
+│   │   ├     tools/
+│   │   │   └     claim_tools.py  # Mock APIs (9 tools) ✅
+│   │   ├     rag/
+│   │   │   ├     ingest.py       # Ingesta de pólizas a ChromaDB (pendiente)
+│   │   │   └     retriever.py    # Retriever semántico (pendiente)
+│   │   ├     db/
+│   │   │   ├     models.py       # Modelos SQLAlchemy ✅
+│   │   │   └     session.py      # Gestión de conexión async ✅
+│   │   └     routers/
+│   │       ├     claims.py       # POST /api/v1/claims ✅
+│   │       ├     agents.py       # GET  /api/v1/agents/status ✅
+│   │       └     health.py       # GET  /health ✅
+│   └     db/
+│       └     init.sql            # Schema inicial + seed de demo ✅
 │
-├── frontend/
-│   ├── Dockerfile
-│   ├── requirements.txt
-│   └── app.py                  # Dashboard Streamlit (skeleton) ✅
+├     frontend/
+│   ├     Dockerfile
+│   ├     requirements.txt
+│   └     app.py                  # Dashboard Streamlit (skeleton) ✅
 │
-├── data/
-│   ├── synthetic/              # Dataset sintético de siniestros (.json)
-│   └── policies/               # Documentos de pólizas para RAG (.pdf/.txt)
+├     data/
+│   ├     synthetic/              # Dataset sintético de siniestros (.json)
+│   └     policies/               # Documentos de pólizas para RAG (.pdf/.txt)
 │
-├── scripts/
-│   ├── seed_dataset.py         # Genera el dataset sintético (pendiente)
-│   └── ingest_policies.py      # Ingesta pólizas en ChromaDB (pendiente)
+├     scripts/
+│   ├     seed_dataset.py         # Genera el dataset sintético (pendiente)
+│   └     ingest_policies.py      # Ingesta pólizas en ChromaDB (pendiente)
 │
-└── tests/
-    ├── test_agents.py
-    ├── test_tools.py
-    └── test_rag.py
+└     tests/
+    ├     test_agents.py
+    ├     test_tools.py
+    └     test_rag.py
 ```
 
 ---
@@ -792,10 +792,12 @@ test(e2e): añadir caso de fraude OFAC
 ## 15. Variables de entorno
 
 ```bash
-# ── LLM ──────────────────────────────────────────────────────
-ANTHROPIC_API_KEY=              # Clave API de Anthropic (obligatoria)
+#      LLM (Google Gemini)                               
+# Obtén la clave en: https://aistudio.google.com/app/apikey
+GOOGLE_API_KEY=                 # Clave API de Google Gemini (obligatoria)
+MOCK_LLM=false                  # true = sin API, usa keyword matching local
 
-# ── MariaDB ──────────────────────────────────────────────────
+#      MariaDB       
 DB_ROOT_PASSWORD=root_dev
 DB_NAME=smart_claims
 DB_USER=claims_user
@@ -803,18 +805,18 @@ DB_PASSWORD=claims_dev
 DB_HOST=mariadb                 # Nombre del servicio Docker
 DB_PORT=3306
 
-# ── ChromaDB ─────────────────────────────────────────────────
+#      ChromaDB        
 CHROMA_HOST=chromadb            # Nombre del servicio Docker
 CHROMA_PORT=8000
 CHROMA_COLLECTION=pepin_policies
 
-# ── Backend ──────────────────────────────────────────────────
+#      Backend       
 BACKEND_URL=http://backend:8000
 
-# ── Lógica de negocio ────────────────────────────────────────
+#      Lógica de negocio             
 HITL_AMOUNT_THRESHOLD=5000.0    # Importe (€) que activa revisión humana
 
-# ── General ──────────────────────────────────────────────────
+#      General       
 ENVIRONMENT=development
 LOG_LEVEL=INFO
 ```

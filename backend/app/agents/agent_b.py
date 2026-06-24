@@ -31,7 +31,7 @@ import os
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from langchain_anthropic import ChatAnthropic
+from langchain_google_genai import ChatGoogleGenerativeAI
 
 from app.db.models import ClaimStatus
 from app.tools.claim_tools import check_fraud, log_decision, query_arnes, request_more_info
@@ -43,7 +43,7 @@ logger = logging.getLogger(__name__)
 
 _MOCK_LLM = os.getenv("MOCK_LLM", "false").lower() in ("true", "1", "yes")
 
-# ── Checklist ──────────────────────────────────────────────────────────────
+#      Checklist               
 
 _CHECKLIST_PATH = Path(__file__).parent.parent.parent / "data" / "checklist_danos_propios.json"
 
@@ -53,14 +53,14 @@ def _load_checklist() -> dict:
 
 _CHECKLIST: dict = _load_checklist()
 
-# ── Extensiones de imagen ──────────────────────────────────────────────────
+#      Extensiones de imagen       
 
 _IMAGE_EXTENSIONS = {
     ".jpg", ".jpeg", ".png", ".gif", ".bmp",
     ".tiff", ".tif", ".webp", ".heic", ".heif",
 }
 
-# ── Keywords para modo MOCK_LLM ────────────────────────────────────────────
+#      Keywords para modo MOCK_LLM                     
 
 _MOCK_KEYWORDS: dict[str, list[str]] = {
     "acta_policial":           ["acta", "policial", "policía", "policia", "denuncia", "atestado"],
@@ -75,17 +75,17 @@ _MOCK_KEYWORDS: dict[str, list[str]] = {
 }
 
 
-# ── LLM ────────────────────────────────────────────────────────────────────
+#      LLM          
 
-def _build_llm() -> ChatAnthropic:
-    return ChatAnthropic(
-        model="claude-sonnet-4-20250514",
-        max_tokens=1024,
+def _build_llm() -> ChatGoogleGenerativeAI:
+    return ChatGoogleGenerativeAI(
+        model="gemini-2.0-flash",
+        max_output_tokens=1024,
         temperature=0,
     )
 
 
-# ── Separación de adjuntos texto / imagen ─────────────────────────────────
+#      Separación de adjuntos texto / imagen
 
 def _separate_attachments(attachment_metadata: list[str]) -> tuple[list[str], list[str]]:
     """Devuelve (adjuntos_texto, adjuntos_imagen) según extensión de fichero."""
@@ -98,15 +98,46 @@ def _separate_attachments(attachment_metadata: list[str]) -> tuple[list[str], li
     return text_docs, images
 
 
-# ── Extracción de doc_ids ─────────────────────────────────────────────────
+#      Lectura real de PDFs
 
-def _extract_docs_mock(text: str, attachment_names: list[str]) -> list[str]:
-    combined = (text + " " + " ".join(attachment_names)).lower()
+def _extract_pdf_text(file_path: str) -> str:
+    """Extrae el texto de un PDF con pdfplumber. Devuelve '' si falla."""
+    try:
+        import pdfplumber
+        with pdfplumber.open(file_path) as pdf:
+            return "\n".join(page.extract_text() or "" for page in pdf.pages).strip()
+    except Exception as exc:
+        logger.warning("No se pudo leer PDF '%s': %s", file_path, exc)
+        return ""
+
+
+def _read_text_attachments(attachment_paths: list[str]) -> str:
+    """
+    Para cada adjunto de texto, intenta leer el contenido si el path existe en disco.
+    Devuelve el texto concatenado listo para enviar a Gemini.
+    Solo actúa cuando attachment_metadata contiene rutas absolutas o relativas reales.
+    """
+    blocks = []
+    for path_str in attachment_paths:
+        p = Path(path_str)
+        if not p.exists():
+            continue
+        if p.suffix.lower() == ".pdf":
+            content = _extract_pdf_text(str(p))
+            if content:
+                blocks.append(f"[Contenido de {p.name}]\n{content[:3000]}")
+    return "\n\n".join(blocks)
+
+
+#      Extracción de doc_ids
+
+def _extract_docs_mock(text: str, attachment_names: list[str], pdf_texts: str = "") -> list[str]:
+    combined = (text + " " + " ".join(attachment_names) + " " + pdf_texts).lower()
     return [doc_id for doc_id, kws in _MOCK_KEYWORDS.items()
             if any(kw in combined for kw in kws)]
 
 
-def _extract_docs_llm(text: str, attachment_names: list[str]) -> list[str]:
+def _extract_docs_llm(text: str, attachment_names: list[str], pdf_texts: str = "") -> list[str]:
     checklist_ids = json.dumps(
         {d["id"]: d["nombre"]
          for d in _CHECKLIST["documentos_obligatorios"] + _CHECKLIST["documentos_condicionales"]},
@@ -115,16 +146,22 @@ def _extract_docs_llm(text: str, attachment_names: list[str]) -> list[str]:
     system = (
         "Eres el Agente B de Seguros Pepín, especializado en validación documental. "
         "Tu tarea es identificar qué documentos del checklist ha aportado el cliente "
-        "basándote en su mensaje de texto y los nombres de archivos adjuntos. "
+        "basándote en su mensaje de texto, los nombres de archivos adjuntos "
+        "y el contenido extraído de los PDFs adjuntos. "
         "Responde ÚNICAMENTE con JSON: {\"doc_ids\": [lista de IDs]}. "
         "Sé conservador: si hay duda, no incluyas el documento. "
         "No incluyas imágenes — esas las procesará el Agente C por separado.\n\n"
         f"IDs válidos:\n{checklist_ids}"
     )
+    user_content = f"Mensaje del cliente:\n{text}\n\n"
+    user_content += f"Nombres de adjuntos de texto: {attachment_names or '(ninguno)'}\n"
+    if pdf_texts:
+        user_content += f"\nContenido extraído de los PDFs:\n{pdf_texts}"
+
     llm = _build_llm()
     response = llm.invoke([
         {"role": "system", "content": system},
-        {"role": "user", "content": f"Mensaje:\n{text}\n\nAdjuntos de texto: {attachment_names or '(ninguno)'}"},
+        {"role": "user", "content": user_content},
     ])
     try:
         raw = response.content.strip()
@@ -135,11 +172,15 @@ def _extract_docs_llm(text: str, attachment_names: list[str]) -> list[str]:
         return [str(d) for d in json.loads(raw).get("doc_ids", [])]
     except (json.JSONDecodeError, AttributeError):
         logger.warning("Agent B: error parseando respuesta LLM, usando keyword fallback")
-        return _extract_docs_mock(text, attachment_names)
+        return _extract_docs_mock(text, attachment_names, pdf_texts)
 
 
-def _extract_docs_from_text(text: str, attachment_names: list[str]) -> list[str]:
-    return _extract_docs_mock(text, attachment_names) if _MOCK_LLM else _extract_docs_llm(text, attachment_names)
+def _extract_docs_from_text(text: str, attachment_paths: list[str]) -> list[str]:
+    pdf_texts = _read_text_attachments(attachment_paths)
+    attachment_names = [Path(p).name for p in attachment_paths]
+    if _MOCK_LLM:
+        return _extract_docs_mock(text, attachment_names, pdf_texts)
+    return _extract_docs_llm(text, attachment_names, pdf_texts)
 
 
 def _extract_docs_from_image_descriptions(image_descriptions: dict[str, str]) -> list[str]:
@@ -151,7 +192,7 @@ def _extract_docs_from_image_descriptions(image_descriptions: dict[str, str]) ->
             if any(kw in combined for kw in kws)]
 
 
-# ── Validación determinista contra el checklist ───────────────────────────
+#      Validación determinista contra el checklist                        
 
 def _run_deterministic_validation(
     extracted_doc_ids: list[str],
@@ -207,7 +248,7 @@ def _run_deterministic_validation(
     }
 
 
-# ── CoT Reasoning ─────────────────────────────────────────────────────────
+#      CoT Reasoning  
 
 def _generate_cot_mock(
     claim_id: str,
@@ -280,7 +321,7 @@ def _generate_cot_llm(
     ]).content
 
 
-# ── Nodo LangGraph público ─────────────────────────────────────────────────
+#      Nodo LangGraph público        
 
 def agent_b_node(state: "ClaimState") -> dict:
     """
@@ -317,13 +358,13 @@ def agent_b_node(state: "ClaimState") -> dict:
 
     logger.info("Agent B Fase %d — expediente %s", 2 if is_phase_2 else 1, claim_id)
 
-    # ── Siempre: separar adjuntos y extraer doc_ids del texto ──────────────
+    #      Siempre: separar adjuntos y extraer doc_ids del texto            
     text_attachments, image_files = _separate_attachments(attachment_metadata)
     extracted_text_docs = _extract_docs_from_text(claim_text, text_attachments)
     logger.debug("Agent B: docs texto=%s | imágenes=%s", extracted_text_docs, image_files)
 
     if not is_phase_2:
-        # ── Fase 1: consultar ArNes ────────────────────────────────────────
+        #      Fase 1: consultar ArNes             
         arnes = query_arnes.invoke({
             "claim_id": claim_id,
             "client_id": client_id,
@@ -342,10 +383,10 @@ def agent_b_node(state: "ClaimState") -> dict:
         # Sin imágenes → continuar directamente a validación
         image_descriptions = {}
     else:
-        # ── Fase 2: recuperar ArNes calculado en Fase 1 ───────────────────
+        #      Fase 2: recuperar ArNes calculado en Fase 1                         
         arnes = state.get("arnes_result") or {}
 
-    # ── Validación completa ────────────────────────────────────────────────
+    #      Validación completa   
 
     # Extraer doc_ids adicionales de las descripciones de C (son texto → mismo proceso)
     docs_from_images = _extract_docs_from_image_descriptions(image_descriptions)
@@ -359,7 +400,7 @@ def agent_b_node(state: "ClaimState") -> dict:
         arnes_result=arnes,
     )
 
-    # ── Filtro cumplimiento / fraude (Agent G) ────────────────────────────
+    #      Filtro cumplimiento / fraude (Agent G)                       
     fraud_result = check_fraud.invoke({
         "claim_id": claim_id,
         "client_id": client_id,
@@ -385,7 +426,7 @@ def agent_b_node(state: "ClaimState") -> dict:
             "decision": "Agent B: STOP_COMPLIANCE_FLAG",
         }
 
-    # ── Decidir next_action ───────────────────────────────────────────────
+    #      Decidir next_action                              
     if det_result["is_valid"]:
         next_action = "PROCEED_TO_RESOLUTION"
         new_status = ClaimStatus.EXTRACTING
@@ -396,7 +437,7 @@ def agent_b_node(state: "ClaimState") -> dict:
         next_action = "ESCALATE_HITL"
         new_status = ClaimStatus.PENDING_REVIEW
 
-    # ── Generar CoT reasoning ─────────────────────────────────────────────
+    #      Generar CoT reasoning                          
     det_with_action = {**det_result, "next_action": next_action}
     if _MOCK_LLM:
         reasoning = _generate_cot_mock(
@@ -406,7 +447,7 @@ def agent_b_node(state: "ClaimState") -> dict:
             claim_id, all_docs, det_with_action, fraud_result,
             image_descriptions, claim_text)
 
-    # ── Construir salida estructurada ─────────────────────────────────────
+    #      Construir salida estructurada                           
     doc_validation: dict = {
         "is_valid": det_result["is_valid"],
         "missing_docs": det_result["missing_docs"],
@@ -421,7 +462,7 @@ def agent_b_node(state: "ClaimState") -> dict:
         doc_validation["arnes_cobertura_restante_euros"] = arnes.get("cobertura_restante_euros")
         doc_validation["arnes_deducible_euros"] = arnes.get("deducible_euros")
 
-    # ── Solicitar información si faltan documentos ────────────────────────
+    #      Solicitar información si faltan documentos               
     if next_action == "REQUEST_MORE_INFO":
         all_missing = det_result["missing_docs"] + det_result["pending_conditional"]
         request_more_info.invoke({

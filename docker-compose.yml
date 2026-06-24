@@ -1,9 +1,9 @@
 name: smart-claims-agent
 
 services:
-  # ──────────────────────────────────────────
+  #                 
   # Backend FastAPI + LangGraph orchestrator
-  # ──────────────────────────────────────────
+  #                 
   backend:
     build:
       context: ./backend
@@ -13,7 +13,6 @@ services:
       - "8000:8000"
     volumes:
       - ./backend:/app
-      - ./data:/app/data
     env_file: .env
     depends_on:
       mariadb:
@@ -23,9 +22,9 @@ services:
     restart: unless-stopped
     command: uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 
-  # ──────────────────────────────────────────
+  #                 
   # Frontend Streamlit
-  # ──────────────────────────────────────────
+  #                 
   frontend:
     build:
       context: ./frontend
@@ -40,9 +39,9 @@ services:
       - backend
     restart: unless-stopped
 
-  # ──────────────────────────────────────────
+  #                 
   # ChromaDB — vector store per al RAG
-  # ──────────────────────────────────────────
+  #                 
   chromadb:
     image: chromadb/chroma:0.5.3
     container_name: sca-chromadb
@@ -55,9 +54,9 @@ services:
       ANONYMIZED_TELEMETRY: "false"
     restart: unless-stopped
 
-  # ──────────────────────────────────────────
+  #                 
   # MariaDB — log de decisions, expedients
-  # ──────────────────────────────────────────
+  #                 
   mariadb:
     image: mariadb:11.3
     container_name: sca-mariadb
@@ -78,9 +77,9 @@ services:
       retries: 5
     restart: unless-stopped
 
-  # ──────────────────────────────────────────
+  #                 
   # Adminer — UI per inspeccionar la DB
-  # ──────────────────────────────────────────
+  #                 
   adminer:
     image: adminer:4.8.1
     container_name: sca-adminer

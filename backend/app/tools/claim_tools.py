@@ -28,7 +28,7 @@ def _load_arnes_data() -> list[dict]:
         return []
 
 
-# ── Tools que pot cridar l'orquestrador ───────────────────────────────────
+#      Tools que pot cridar l'orquestrador                       
 
 @tool
 def validate_documents(claim_id: str, doc_types: list[str]) -> dict:
@@ -82,7 +82,7 @@ def extract_multimodal(claim_id: str, file_url: str, doc_type: str) -> dict:
         "doc_type": doc_type,
         "extracted": data,
         "confidence": round(random.uniform(0.82, 0.98), 3),
-        "model": "claude-sonnet-4-20250514 (mock)",
+        "model": "gemini-2.0-flash (mock)",
     }
 
 
@@ -297,7 +297,7 @@ def query_arnes(claim_id: str, client_id: str, incident_date: str) -> dict:
     }
 
 
-# ── Exporta el conjunt de tools per als agents ────────────────────────────
+#      Exporta el conjunt de tools per als agents                       
 
 AGENT_TOOLS = [
     validate_documents,

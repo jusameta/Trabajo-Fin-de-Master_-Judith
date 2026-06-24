@@ -18,7 +18,7 @@ import logging
 import os
 from typing import Annotated, TypedDict
 
-from langchain_anthropic import ChatAnthropic
+from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_core.messages import BaseMessage, HumanMessage
 from langgraph.graph import END, StateGraph
 from langgraph.graph.message import add_messages
@@ -32,7 +32,7 @@ logger = logging.getLogger(__name__)
 _MOCK_LLM = os.getenv("MOCK_LLM", "false").lower() in ("true", "1", "yes")
 
 
-# ── State compartido entre todos los agentes ───────────────────────────────
+#      State compartido entre todos los agentes               
 
 class ClaimState(TypedDict):
     claim_id: str
@@ -52,17 +52,17 @@ class ClaimState(TypedDict):
     image_descriptions: dict | None  # C devuelve descripciones → orquestador envía a B
 
 
-# ── LLM del orquestador ────────────────────────────────────────────────────
+#      LLM del orquestador           
 
-def _build_llm() -> ChatAnthropic:
-    return ChatAnthropic(
-        model="claude-sonnet-4-20250514",
-        max_tokens=2048,
+def _build_llm() -> ChatGoogleGenerativeAI:
+    return ChatGoogleGenerativeAI(
+        model="gemini-2.0-flash",
+        max_output_tokens=2048,
         temperature=0,
     ).bind_tools(AGENT_TOOLS)
 
 
-# ── Nodo triage ────────────────────────────────────────────────────────────
+#      Nodo triage           
 
 def triage_node(state: ClaimState) -> dict:
     """Analiza la reclamación entrante y decide el primer agente a activar."""
@@ -72,10 +72,11 @@ def triage_node(state: ClaimState) -> dict:
 
     llm = _build_llm()
     system = (
-        "Ets l'Agent A — Orquestrador del sistema Smart-Claims de Seguros Pepín. "
-        "El teu rol és analitzar cada reclamació entrant i decidir quin agent "
-        "especialitzat ha d'intervenir primer. Raona pas a pas (Chain of Thought) "
-        "abans d'actuar. Sempre justifica la decisió d'enrutament."
+        "Eres el Agente A — Orquestador del sistema Smart-Claims de Seguros Pepín. "
+        "Tu rol es analizar cada reclamación entrante y decidir qué agente especializado "
+        "debe intervenir primero. Para reclamaciones de daños propios, llama a la tool "
+        "'validate_documents' para iniciar la validación documental. "
+        "Razona paso a paso antes de actuar."
     )
     response = llm.invoke([
         {"role": "system", "content": system},
@@ -100,7 +101,7 @@ def route_after_triage(state: ClaimState) -> str:
     return "agent_b"
 
 
-# ── Nodo HITL ──────────────────────────────────────────────────────────────
+#      Nodo HITL               
 
 def hitl_node(state: ClaimState) -> dict:
     """Human-in-the-Loop: pausa el flujo para revisión humana."""
@@ -111,7 +112,7 @@ def hitl_node(state: ClaimState) -> dict:
     }
 
 
-# ── Routing post-Agent B ───────────────────────────────────────────────────
+#      Routing post-Agent B            
 
 def route_after_agent_b(state: ClaimState) -> str:
     """
@@ -132,7 +133,7 @@ def route_after_agent_b(state: ClaimState) -> str:
     }.get(state.get("agent_b_next_action"), END)
 
 
-# ── Routing post-Agent C ───────────────────────────────────────────────────
+#      Routing post-Agent C            
 
 def route_after_agent_c(state: ClaimState) -> str:
     """C siempre devuelve el control a B (Fase 2) para validación completa."""
@@ -140,17 +141,21 @@ def route_after_agent_c(state: ClaimState) -> str:
     return "agent_b"
 
 
-# ── Stubs para agentes pendientes de implementación ───────────────────────
+#      Stubs para agentes pendientes de implementación                
 
 def _stub(name: str):
     def _node(state: ClaimState) -> dict:
         logger.debug("Agente %s (stub) invocado — expediente %s", name, state["claim_id"])
+        if name == "agent_c":
+            # El stub de C debe limpiar images_pending y fijar image_descriptions={}
+            # para que B pueda continuar a la Fase 2 sin quedarse en bucle.
+            return {"image_descriptions": {}, "images_pending": []}
         return {}
     _node.__name__ = name
     return _node
 
 
-# ── Construcción del grafo ─────────────────────────────────────────────────
+#      Construcción del grafo        
 
 def build_orchestrator() -> StateGraph:
     graph = StateGraph(ClaimState)
@@ -177,7 +182,7 @@ def build_orchestrator() -> StateGraph:
 orchestrator = build_orchestrator()
 
 
-# ── API pública ────────────────────────────────────────────────────────────
+#      API pública           
 
 async def process_claim(
     claim_id: str,
